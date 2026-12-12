@@ -61,9 +61,9 @@ CARGO_TARGET_DIR=target/uniffi-bindgen cargo build \
   --manifest-path crates/ffi/bindgen/Cargo.toml --locked -q
 BINDGEN=target/uniffi-bindgen/debug/uniffi-bindgen
 rm -rf "$ANDROID_DIR/app/src/main/java/uniffi"
-"$BINDGEN" generate --library "$MOBILE_RLIB" --language kotlin \
+"$BINDGEN" generate --library "$MOBILE_RLIB" --language kotlin --config "$ANDROID_DIR/uniffi.toml" \
   --out-dir "$ANDROID_DIR/app/src/main/java" --no-format
-"$BINDGEN" generate --library "$VIEWER_RLIB" --language kotlin \
+"$BINDGEN" generate --library "$VIEWER_RLIB" --language kotlin --config "$ANDROID_DIR/uniffi.toml" \
   --out-dir "$ANDROID_DIR/app/src/main/java" --no-format
 
 # UniFFI 0.32.2 Kotlin codegen emits an error variant field named `message`

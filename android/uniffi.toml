@@ -1,0 +1,3 @@
+# Generate the API-gated Android system cleaner with a JNA fallback on older devices.
+[defaults.bindings.kotlin]
+android_cleaner = true
