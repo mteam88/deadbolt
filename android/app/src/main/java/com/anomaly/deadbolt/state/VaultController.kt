@@ -188,10 +188,11 @@ class VaultController(internal val app: Application) {
                 error = null,
             )
         }
+        // Repacking drains passkeys created while locked. Show them on the first refresh.
+        syncOps.repackAutofillVaults()
+        if (session !== s) return
         itemsOps.refreshNow()
         refreshDevicesInternal()
-        if (session !== s) return
-        syncOps.repackAutofillVaults()
         if (session !== s) return
         syncOps.startPolling()
         pendingOtpRawUri?.let { raw ->
@@ -408,6 +409,16 @@ class VaultController(internal val app: Application) {
     fun syncPeers(quiet: Boolean = false) = syncOps.syncPeers(quiet)
     internal fun backgroundPush() = syncOps.backgroundPush()
     internal suspend fun repackAutofillVaults() = syncOps.repackAutofillVaults()
+
+    /** The viewer sealed a new passkey in outbox/. Publish it without waiting for the next unlock. */
+    internal suspend fun publishPasskey(vaultId: String): Boolean {
+        val active = session ?: return false
+        val saved = syncOps.repackAutofillVaults()
+        if (session !== active) return false
+        itemsOps.refreshItems()
+        syncPeers(quiet = true)
+        return vaultId in saved
+    }
 
     // ------------------------------------------------------------- deep links
     fun handleIncomingUri(uriString: String) {

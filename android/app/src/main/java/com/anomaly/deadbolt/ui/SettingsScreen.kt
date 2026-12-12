@@ -263,6 +263,13 @@ private fun AutofillRow(state: VaultUiState, activity: FragmentActivity) {
         else -> "Not enabled"
     }
     KeyValueRow("AutoFill", status)
+    if (Build.VERSION.SDK_INT >= 34) {
+        Spacer(Modifier.height(8.dp))
+        SecondaryButton(text = "Manage passkey providers", modifier = Modifier.fillMaxWidth(), onClick = {
+            runCatching { androidx.credentials.CredentialManager.create(activity).createSettingsPendingIntent().send() }
+                .onFailure { activity.startActivity(Intent(Settings.ACTION_SETTINGS)) }
+        })
+    }
     // Android answers at once, with no screen, once Deadbolt is the AutoFill service.
     if (selected) return
     Spacer(Modifier.height(8.dp))

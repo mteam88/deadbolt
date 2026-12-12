@@ -163,7 +163,8 @@ class AutofillAuthActivity : FragmentActivity() {
         all.sortBy { it.hit.title.lowercase() }
     }
 
-    private fun fillable(hit: ViewerHit): Boolean = hit.hasPassword || hit.hasTotp || !hit.username.isNullOrEmpty()
+    private fun fillable(hit: ViewerHit): Boolean =
+        hit.passkeyRpId == null && (hit.hasPassword || hit.hasTotp || !hit.username.isNullOrEmpty())
 
     private fun fill(login: Login) {
         if (filling) return

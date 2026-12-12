@@ -78,6 +78,9 @@ pub struct ViewerPasskeyAssertion {
 pub struct ViewerPasskeyCreated {
     pub credential_id: Vec<u8>,
     pub attestation_object: Vec<u8>,
+    pub authenticator_data: Vec<u8>,
+    /// DER SubjectPublicKeyInfo for WebAuthn registration responses.
+    pub public_key: Vec<u8>,
     /// 32 lowercase hex digits — the permanent item ID once drained by the app.
     pub item_id: String,
 }

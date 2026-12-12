@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -40,6 +41,27 @@
                 <data android:scheme="dbjoin1" />
             </intent-filter>
         </activity>
+
+        <!-- Credential Manager is distinct from text-field AutoFill. -->
+        <service
+            android:name=".passkeys.PasskeyService"
+            android:enabled="@bool/passkeys_supported"
+            tools:targetApi="34"
+            android:exported="true"
+            android:permission="android.permission.BIND_CREDENTIAL_PROVIDER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.credentials.CredentialProviderService" />
+            </intent-filter>
+            <meta-data android:name="android.credentials.provider" android:resource="@xml/credential_provider" />
+        </service>
+        <activity
+            android:name=".passkeys.PasskeyActivity"
+            android:enabled="@bool/passkeys_supported"
+            tools:targetApi="34"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode|density|fontScale"
+            android:theme="@style/Theme.Deadbolt" />
 
         <!-- Only the app's own AutoFill service may start it, with the form's field ids. -->
         <activity

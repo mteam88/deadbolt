@@ -361,6 +361,8 @@ impl<R: BlockReader> PackViewer<R> {
         let created = ViewerPasskeyCreated {
             credential_id: key.credential_id,
             attestation_object: attested.attestation_object,
+            authenticator_data: attested.authenticator_data,
+            public_key: attested.public_key,
             item_id,
         };
         Ok((mutation, created))

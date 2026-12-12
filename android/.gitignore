@@ -5,6 +5,7 @@ build/
 app/build/
 dist/
 app/src/main/jniLibs/
+app/src/debug/jniLibs/
 app/src/main/java/uniffi/
 *.iml
 local.properties

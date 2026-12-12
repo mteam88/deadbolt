@@ -54,7 +54,7 @@ Open `http://<lan-ip>:8787/` on the phone and tap Download APK.
 
 - Release is `isMinifyEnabled = false`: JNA + UniFFI reflection and native
   callbacks must never be stripped.
-- `arm64-v8a` only. `build-apk.sh` links the Rust `.so` with
+- Releases are `arm64-v8a` only. `build-apk.sh` links the Rust `.so` with
   `-Wl,-z,max-page-size=16384` so every `LOAD` segment is 16 KB aligned for
   Android 15+ 16 KB-page devices; JNA's `libjnidispatch.so` already ships
   64 KB aligned. Check both with `llvm-readelf -lW` and the APK with
@@ -62,3 +62,40 @@ Open `http://<lan-ip>:8787/` on the phone and tap Download APK.
 - `dataSync` foreground services are time-limited on Android 15 (targetSdk 35).
 - The local signing keystore (`deadbolt-release.jks`) and `keystore.properties`
   are machine-local and gitignored.
+
+## Passkey tests
+
+Use Android 14+ with the `.debug` build. To include an x86_64 emulator as
+well as an arm64 device, stage the two extra libraries **before** running
+`DEBUG=1 ./build-apk.sh`. From `android/` on a Linux x86_64 build host:
+
+```sh
+rustup target add x86_64-linux-android
+bin="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+export CC_x86_64_linux_android="$bin/x86_64-linux-android26-clang"
+export CXX_x86_64_linux_android="$bin/x86_64-linux-android26-clang++"
+export AR_x86_64_linux_android="$bin/llvm-ar"
+export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$CC_x86_64_linux_android"
+export CARGO_TARGET_X86_64_LINUX_ANDROID_RUSTFLAGS='-C link-arg=-Wl,-z,max-page-size=16384'
+mkdir -p app/src/debug/jniLibs/x86_64
+for lib in mobile viewer; do
+  cargo build --locked --release --target x86_64-linux-android -p "deadbolt-$lib"
+  cp "../target/x86_64-linux-android/release/libdeadbolt_$lib.so" app/src/debug/jniLibs/x86_64/
+done
+DEBUG=1 ./build-apk.sh
+gradle :app:connectedDebugAndroidTest
+```
+
+The device tests use a throwaway vault, not the installed user's vault. They
+check service discovery, caller identity and registration through assertion,
+including independent ECDSA verification. By default they run offline. To also
+exercise live Digital Asset Links, serve a statement for `com.anomaly.deadbolt.debug`
+and its debug signing certificate on a test domain you control, then pass
+`-Pandroid.testInstrumentationRunnerArguments.passkeyTestRp=<domain>` to Gradle.
+
+The tests do not automate system UI. For an interactive smoke test, follow
+[setup](../docs/android.md#passkeys-android-14), register a disposable account in
+a Credential Manager client, then sign in with and without an allow list. Check
+that cancel returns to the caller, a duplicate exclusion is rejected and an
+unrelated RP never offers the account. Repeat after locking and reopening the
+vault, and with a browser that routes requests through Credential Manager.

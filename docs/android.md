@@ -63,7 +63,7 @@ Inside the app:
   secrets stay masked until revealed and hide again as soon as the app is
   paused or stopped (`onAppBackgrounded` bumps `secretsHideTick`), so the
   app switcher never shows one. A TOTP code counts down on a ring; passkeys
-  are read-only.
+  are read-only in the item editor. Use Credential Manager to create or use one.
 - **Recently Deleted** lists deleted items with **Restore**.
 - **Generator** (item editor): a random password (length, symbols) or a
   pronounceable passphrase.
@@ -162,6 +162,35 @@ the count.
   `allow` without it. Dismissing the prompt leaves the request pending.
   **Deny** signs and sends at once, with no prompt; without biometrics it's
   the only choice ("No biometrics: Deny only.").
+
+## Passkeys (Android 14+)
+
+Enroll a strong biometric, unlock the app once, then open **Settings › Manage
+passkey providers** and enable Deadbolt. This does not require choosing
+Deadbolt for text-field AutoFill. On older Android versions the provider and
+its activity are disabled.
+
+- The system picker offers a generic Deadbolt entry when there are unexpired
+  viewer bundles. It does not list accounts or know whether one matches until
+  you select Deadbolt, verify with a biometric and choose a vault or account.
+- For native apps the provider fetches `https://<rpId>/.well-known/assetlinks.json`
+  over HTTPS. It requires a direct `delegate_permission/common.get_login_creds`
+  statement for the app package and signing certificate. No redirects, included
+  files, private addresses or offline fallback. The Android client-data origin
+  is derived from the APK signer.
+- Privileged browsers must pass AndroidX `CallingAppInfo.getOrigin` with the
+  package and release signatures in `res/raw/passkey_browsers.json` (a subset
+  of [Google's list](https://www.gstatic.com/gpm-passkeys-privileged-apps/apps.json)).
+  The browser enforces the web origin/RP relationship and supplies the client-data
+  hash. Deadbolt returns a placeholder for the browser to replace with its JSON.
+- Registration uses the viewer's ES256 key generation, `none` attestation and
+  sealed outbox. The app repacks right away if unlocked. **If locked, open and
+  unlock Deadbolt before using or syncing the new passkey.** Existing passkeys
+  can sign while locked. Signing looks up the exact RP ID and, when supplied,
+  the allowed credential IDs. Private key bytes stay in Rust.
+
+The provider does not implement cross-device transport, enterprise attestation,
+PRF, large blobs or password entries. See [Android testing](../android/README.md#passkey-tests).
 
 ## AutoFill
 

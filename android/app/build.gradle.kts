@@ -20,6 +20,7 @@ android {
         applicationId = "com.anomaly.deadbolt"
         minSdk = 26
         targetSdk = 35
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         versionCode = 1
         versionName = "0.1.0"
 
@@ -51,6 +52,9 @@ android {
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
         debug {
+            if (listOf("mobile", "viewer").all { file("src/debug/jniLibs/x86_64/libdeadbolt_$it.so").isFile }) {
+                ndk { abiFilters += "x86_64" }
+            }
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
         }
@@ -89,6 +93,8 @@ dependencies {
     implementation("net.java.dev.jna:jna:5.15.0@aar")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
+    implementation("androidx.credentials:credentials:1.6.0")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("androidx.fragment:fragment-ktx:1.8.5")
@@ -109,5 +115,9 @@ dependencies {
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("com.upokecenter:cbor:4.5.6")
+    testImplementation("org.json:json:20240303")
     testImplementation("junit:junit:4.13.2")
 }
