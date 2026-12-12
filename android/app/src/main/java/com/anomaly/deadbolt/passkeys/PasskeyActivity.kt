@@ -3,7 +3,6 @@ package com.anomaly.deadbolt.passkeys
 import android.content.Intent
 import android.os.Bundle
 import android.view.WindowManager
-import android.widget.Toast
 import androidx.activity.compose.setContent
 import androidx.annotation.RequiresApi
 import androidx.compose.foundation.background
@@ -20,6 +19,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -43,6 +43,7 @@ import com.anomaly.deadbolt.DeadboltApplication
 import com.anomaly.deadbolt.autofill.AutofillKeyStore
 import com.anomaly.deadbolt.crypto.BiometricKeyStore
 import com.anomaly.deadbolt.ui.DeadboltMark
+import com.anomaly.deadbolt.ui.DeadboltTextField
 import com.anomaly.deadbolt.ui.SecondaryButton
 import com.anomaly.deadbolt.ui.theme.DeadboltTheme
 import com.anomaly.deadbolt.ui.theme.Obsidian
@@ -55,12 +56,17 @@ import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
+import uniffi.deadbolt_mobile.MobileSession
 import uniffi.deadbolt_viewer.ViewerHandle
 import uniffi.deadbolt_viewer.ViewerHit
 
+internal class Choice(val label: String, val vaultId: String, val viewer: ViewerHandle, val hit: ViewerHit?)
+
 @RequiresApi(34)
 class PasskeyActivity : FragmentActivity() {
-    private class Choice(val label: String, val vaultId: String, val viewer: ViewerHandle, val hit: ViewerHit?)
+    private val controller get() = (application as DeadboltApplication).controller
+    private var prompt by mutableStateOf<CompletableDeferred<String>?>(null)
     private val selected = CompletableDeferred<Int>()
     private val creating get() = intent.action == PasskeyService.CREATE
     private var title by mutableStateOf("Checking request…")
@@ -84,7 +90,15 @@ class PasskeyActivity : FragmentActivity() {
                     DeadboltMark(size = 40.dp)
                     Text(title, fontSize = 20.sp, color = TextPrimary)
                     Text(subtitle, color = TextMuted)
-                    if (rows.isEmpty()) CircularProgressIndicator()
+                    val unlock = prompt
+                    if (unlock != null) {
+                        var value by remember { mutableStateOf("") }
+                        DeadboltTextField(value, { value = it }, "Passphrase", isPassword = true)
+                        SecondaryButton("Unlock for this save", Modifier.fillMaxWidth(), enabled = value.isNotBlank()) {
+                            unlock.complete(value)
+                            value = ""
+                        }
+                    } else if (rows.isEmpty()) CircularProgressIndicator()
                     LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         itemsIndexed(rows) { index, label ->
                             SecondaryButton(label, Modifier.fillMaxWidth()) { selected.complete(index) }
@@ -135,15 +149,47 @@ class PasskeyActivity : FragmentActivity() {
         } catch (_: Exception) {
             return fail(SecurityError(), "Could not verify the app or website.")
         }
-        val store = AutofillKeyStore(this)
-        val cipher = withContext(IO) { store.prepareDecryptCipher() }
-            ?: return fail(NotAllowedError(), "Open Deadbolt and unlock it first.")
         title = if (creating) "Create a passkey" else "Sign in with a passkey"
         subtitle = request.rp
+        val store = AutofillKeyStore(this)
+        val lockedSave = creating && controller.session == null
+        if (lockedSave && withContext(IO) { controller.biometrics.isEnrolled() }) {
+            val key = controller.biometricKey(this, "Unlock for this passkey", request.rp)
+            try {
+                controller.withRegistrationSession({
+                    try { MobileSession.unlockBiometric(controller.dataDir, key) } finally { key.fill(0) }
+                }) { member -> complete(request, client, store, null, member) }
+            } finally {
+                key.fill(0)
+            }
+            return
+        }
+        val cipher = withContext(IO) { store.prepareDecryptCipher() }
+            ?: return fail(NotAllowedError(), "Open Deadbolt and unlock it first.")
         val authenticated = BiometricKeyStore(this).authenticateCrypto(this, cipher, title, request.rp)
+        if (lockedSave) {
+            // The AutoFill slot alone cannot write a member pack. Unlock inline, never
+            // report a completed registration that requires a future visit to the app.
+            val input = CompletableDeferred<String>()
+            prompt = input
+            val password = try { input.await() } finally { prompt = null }
+            controller.withRegistrationSession({ MobileSession.unlockPassphrase(controller.dataDir, password) }) {
+                complete(request, client, store, null, it)
+            }
+        } else {
+            complete(request, client, store, authenticated, null)
+        }
+    }
+
+    private suspend fun complete(
+        request: Ceremony, client: ClientData, store: AutofillKeyStore, cipher: Cipher?, temporary: MobileSession?,
+    ) {
+        val writer = if (creating) checkNotNull(temporary ?: controller.session) else null
         val viewers = mutableListOf<ViewerHandle>()
         try {
-            val choices = withContext(IO) { choices(request, store, authenticated, viewers) }
+            val choices = withContext(IO) {
+                temporary?.registrationViewers(viewers) ?: choices(request, store, checkNotNull(cipher), viewers)
+            }
             if (choices.isEmpty()) {
                 if (creating) return fail(NotAllowedError(), "Unlock Deadbolt to refresh your vaults.")
                 val result = Intent()
@@ -158,22 +204,23 @@ class PasskeyActivity : FragmentActivity() {
             val choice = choices[selected.await()]
             rows = emptyList()
             title = if (creating) "Saving passkey…" else "Signing in…"
+            if (temporary == null && creating && controller.session !== writer) {
+                return fail(NotAllowedError(), "The vault was locked.")
+            }
             val answer = withContext(IO) { request.answer(choice.viewer, client, choice.hit) }
             val result = Intent()
-            if (creating) {
+            if (writer != null) {
+                val published = withContext(IO) {
+                    writer.publishRegistration(
+                        choice.vaultId, request.rp, JSONObject(answer).getString("id"), store::saveAllBundles,
+                    )
+                }
+                if (!published) return fail(NotAllowedError(), "Could not finish saving this passkey.")
+                if (controller.session === writer) {
+                    controller.refreshItems()
+                    controller.syncPeers(quiet = true)
+                }
                 PendingIntentHandler.setCreateCredentialResponse(result, CreatePublicKeyCredentialResponse(answer))
-                val controller = (application as DeadboltApplication).controller
-                // The sealed save is durable even when the app session locks during repacking.
-                val published = try {
-                    controller.publishPasskey(choice.vaultId)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    false
-                }
-                if (!published) {
-                    Toast.makeText(this, "Open and unlock Deadbolt before using this new passkey.", Toast.LENGTH_LONG).show()
-                }
             } else {
                 PendingIntentHandler.setGetCredentialResponse(result, GetCredentialResponse(PublicKeyCredential(answer)))
             }

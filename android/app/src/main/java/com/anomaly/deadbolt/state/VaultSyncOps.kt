@@ -195,13 +195,13 @@ internal class VaultSyncOps(private val c: VaultController) {
      * however many vaults this device holds, and the store zeroes every
      * bundle it was given before returning.
      */
-    suspend fun repackAutofillVaults(): Set<String> {
-        val s = c.session ?: return emptySet()
+    suspend fun repackAutofillVaults() {
+        val s = c.session ?: return
         val now = c.nowUnix()
         val availability = withContext(Dispatchers.IO) { c.biometrics.availability() }
         if (availability != BiometricKeyStore.Availability.Ready) {
             c.update { it.copy(autofillAvailable = false, autofillVaultCount = 0) }
-            return emptySet()
+            return
         }
         val members = c.current.vaults.filter { it.isMember }
         val allIds = withContext(Dispatchers.IO) {
@@ -230,16 +230,14 @@ internal class VaultSyncOps(private val c: VaultController) {
             if (saved && inputs.isNotEmpty()) {
                 drainedOutbox += drained
                 rejectedOutbox += rejected
-                inputs.mapTo(mutableSetOf()) { it.vaultId }
+                inputs.size
             } else {
-                emptySet()
+                0
             }
         }
-        if (c.session !== s) return emptySet()
+        if (c.session !== s) return
         val usable = withContext(Dispatchers.IO) { c.autofillKeyStore.hasUsableVaults(now) }
-        if (c.session !== s) return emptySet()
-        c.update { it.copy(autofillAvailable = usable, autofillVaultCount = bundles.size) }
-        return bundles
+        c.update { it.copy(autofillAvailable = usable, autofillVaultCount = bundles) }
     }
 
     fun updateServiceNotification(

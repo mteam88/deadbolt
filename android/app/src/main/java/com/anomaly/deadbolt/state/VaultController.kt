@@ -10,6 +10,9 @@ import com.anomaly.deadbolt.util.SecureClipboard
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -137,33 +140,60 @@ class VaultController(internal val app: Application) {
         _recoveryKit.value = null
     }
 
+    // A one-operation registration may open the same member store as the foreground app.
+    // Never run two writers or leave a provider-only unlock in the main activity's session.
+    private val opening = Mutex()
+
     fun unlock(passphrase: String) = launchAction {
-        val s = withContext(Dispatchers.IO) { MobileSession.unlockPassphrase(dataDir, passphrase) }
-        session = s
-        finishUnlock(s)
+        opening.withLock {
+            if (session != null) return@withLock
+            val s = withContext(Dispatchers.IO) { MobileSession.unlockPassphrase(dataDir, passphrase) }
+            session = s
+            finishUnlock(s)
+        }
     }
 
     fun unlockBiometric(activity: FragmentActivity) = launchAction {
+        opening.withLock {
+            if (session != null) return@withLock
+            val key = biometricKey(activity, "Unlock Deadbolt", "Use biometrics to open your vault")
+            val s = try {
+                withContext(Dispatchers.IO) { MobileSession.unlockBiometric(dataDir, key) }
+            } finally {
+                key.fill(0)
+            }
+            session = s
+            finishUnlock(s)
+        }
+    }
+
+    internal suspend fun biometricKey(activity: FragmentActivity, title: String, subtitle: String): ByteArray {
         val wrapped = withContext(Dispatchers.IO) { biometrics.readWrappedKey() }
             ?: throw BiometricKeyStore.Unavailable("Biometric unlock is not set up. Use your passphrase.")
         val cipher = withContext(Dispatchers.IO) { biometrics.newDecryptCipher(wrapped.iv) }
-        val authed = withContext(Dispatchers.Main) {
-            biometrics.authenticateCrypto(activity, cipher, "Unlock Deadbolt", "Use biometrics to open your vault")
-        }
-        val key = try {
+        val authed = biometrics.authenticateCrypto(activity, cipher, title, subtitle)
+        return try {
             authed.doFinal(wrapped.ciphertext)
         } catch (e: Throwable) {
             withContext(Dispatchers.IO) { biometrics.clear() }
             _state.update { it.copy(biometricEnrolled = false) }
             throw BiometricKeyStore.Unavailable("Biometric unlock was reset. Unlock with your passphrase.")
         }
-        val s = try {
-            withContext(Dispatchers.IO) { MobileSession.unlockBiometric(dataDir, key) }
+    }
+
+    internal suspend fun withRegistrationSession(
+        open: () -> MobileSession,
+        register: suspend (MobileSession) -> Unit,
+    ) = opening.withLock {
+        check(session == null)
+        var temporary: MobileSession? = null
+        try {
+            // Assign inside IO so cancellation on the return dispatch still releases the session.
+            withContext(Dispatchers.IO) { temporary = open() }
+            register(checkNotNull(temporary))
         } finally {
-            key.fill(0)
+            withContext(NonCancellable + Dispatchers.IO) { temporary?.use { it.lock() } }
         }
-        session = s
-        finishUnlock(s)
     }
 
     // A lock, or a second unlock, during any of these steps must win: the
@@ -409,16 +439,6 @@ class VaultController(internal val app: Application) {
     fun syncPeers(quiet: Boolean = false) = syncOps.syncPeers(quiet)
     internal fun backgroundPush() = syncOps.backgroundPush()
     internal suspend fun repackAutofillVaults() = syncOps.repackAutofillVaults()
-
-    /** The viewer sealed a new passkey in outbox/. Publish it without waiting for the next unlock. */
-    internal suspend fun publishPasskey(vaultId: String): Boolean {
-        val active = session ?: return false
-        val saved = syncOps.repackAutofillVaults()
-        if (session !== active) return false
-        itemsOps.refreshItems()
-        syncPeers(quiet = true)
-        return vaultId in saved
-    }
 
     // ------------------------------------------------------------- deep links
     fun handleIncomingUri(uriString: String) {
