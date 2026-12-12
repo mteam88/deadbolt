@@ -7,6 +7,7 @@ import androidx.activity.compose.setContent
 import androidx.annotation.RequiresApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -14,13 +15,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.credentials.CreatePublicKeyCredentialRequest
@@ -36,6 +39,7 @@ import androidx.credentials.exceptions.domerrors.NotSupportedError
 import androidx.credentials.exceptions.domerrors.SecurityError
 import androidx.credentials.exceptions.publickeycredential.CreatePublicKeyCredentialDomException
 import androidx.credentials.exceptions.publickeycredential.GetPublicKeyCredentialDomException
+import androidx.credentials.provider.BiometricPromptResult
 import androidx.credentials.provider.PendingIntentHandler
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
@@ -81,30 +85,37 @@ class PasskeyActivity : FragmentActivity() {
             finish()
             return
         }
+        // Most selections finish inside Android's picker. Never paint a second
+        // full-screen activity over the caller just to show a spinner.
         setContent {
-            DeadboltTheme {
-                Column(
-                    Modifier.fillMaxSize().background(Obsidian).safeDrawingPadding().padding(24.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
-                    DeadboltMark(size = 40.dp)
-                    Text(title, fontSize = 20.sp, color = TextPrimary)
-                    Text(subtitle, color = TextMuted)
-                    val unlock = prompt
-                    if (unlock != null) {
-                        var value by remember { mutableStateOf("") }
-                        DeadboltTextField(value, { value = it }, "Passphrase", isPassword = true)
-                        SecondaryButton("Unlock for this save", Modifier.fillMaxWidth(), enabled = value.isNotBlank()) {
-                            unlock.complete(value)
-                            value = ""
+            if (prompt != null || rows.isNotEmpty()) DeadboltTheme {
+                Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .45f)).safeDrawingPadding(),
+                    contentAlignment = Alignment.BottomCenter) {
+                    Column(
+                        Modifier.fillMaxWidth().background(Obsidian, RoundedCornerShape(24.dp)).padding(24.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        DeadboltMark(size = 32.dp)
+                        Text(title, fontSize = 20.sp, color = TextPrimary)
+                        Text(subtitle, color = TextMuted, maxLines = 3)
+                        val unlock = prompt
+                        if (unlock != null) {
+                            var value by remember { mutableStateOf("") }
+                            DeadboltTextField(value, { value = it }, "Passphrase", isPassword = true,
+                                supporting = "Enable biometric unlock in Deadbolt to skip this next time.")
+                            SecondaryButton("Unlock for this save", Modifier.fillMaxWidth(), enabled = value.isNotBlank()) {
+                                unlock.complete(value)
+                                value = ""
+                            }
+                        } else {
+                            LazyColumn(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                itemsIndexed(rows) { index, label ->
+                                    SecondaryButton(label, Modifier.fillMaxWidth()) { selected.complete(index) }
+                                }
+                            }
                         }
-                    } else if (rows.isEmpty()) CircularProgressIndicator()
-                    LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        itemsIndexed(rows) { index, label ->
-                            SecondaryButton(label, Modifier.fillMaxWidth()) { selected.complete(index) }
-                        }
+                        SecondaryButton("Cancel", Modifier.fillMaxWidth()) { finish() }
                     }
-                    SecondaryButton("Cancel", Modifier.fillMaxWidth()) { finish() }
                 }
             }
         }
@@ -129,19 +140,25 @@ class PasskeyActivity : FragmentActivity() {
     }
 
     private suspend fun runRequest() {
+        val biometric: BiometricPromptResult?
         val (request, caller, hash) = try {
             if (creating) {
                 val provider = requireNotNull(PendingIntentHandler.retrieveProviderCreateCredentialRequest(intent))
+                biometric = provider.biometricPromptResult
                 val key = provider.callingRequest as CreatePublicKeyCredentialRequest
                 Triple(Ceremony.parse(key.requestJson, true), provider.callingAppInfo, key.clientDataHash)
             } else {
                 val provider = requireNotNull(PendingIntentHandler.retrieveProviderGetCredentialRequest(intent))
+                biometric = provider.biometricPromptResult
                 val key = provider.credentialOptions.single() as GetPublicKeyCredentialOption
                 Triple(Ceremony.parse(key.requestJson, false), provider.callingAppInfo, key.clientDataHash)
             }
         } catch (_: Exception) {
             return fail(NotSupportedError(), "Unsupported passkey request.")
         }
+        val pending = PickerAuth.take(intent.identifier)
+        if (biometric != null && !biometric.isSuccessful) return
+        val inline = pending?.takeIf { biometric?.isSuccessful == true }
         val client = try {
             withContext(IO) { request.authorize(this@PasskeyActivity, caller, hash) }
         } catch (e: CancellationException) {
@@ -150,23 +167,35 @@ class PasskeyActivity : FragmentActivity() {
             return fail(SecurityError(), "Could not verify the app or website.")
         }
         title = if (creating) "Create a passkey" else "Sign in with a passkey"
-        subtitle = request.rp
+        subtitle = request.registration?.let { "${request.rp} · ${it.user}" } ?: request.rp
         val store = AutofillKeyStore(this)
         val lockedSave = creating && controller.session == null
-        if (lockedSave && withContext(IO) { controller.biometrics.isEnrolled() }) {
-            val key = controller.biometricKey(this, "Unlock for this passkey", request.rp)
+        if (creating && inline?.member != null) {
+            // A success result alone is never an unlock: only the exact authorized
+            // Cipher can decrypt this operation's member key.
+            val key = inline.cipher.doFinal(inline.member.ciphertext)
             try {
-                controller.withRegistrationSession({
-                    try { MobileSession.unlockBiometric(controller.dataDir, key) } finally { key.fill(0) }
-                }) { member -> complete(request, client, store, null, member) }
+                if (lockedSave) saveLocked(request, client, store, key)
+                else complete(request, client, store, null, checkNotNull(controller.session))
             } finally {
                 key.fill(0)
             }
             return
         }
-        val cipher = withContext(IO) { store.prepareDecryptCipher() }
-            ?: return fail(NotAllowedError(), "Open Deadbolt and unlock it first.")
-        val authenticated = BiometricKeyStore(this).authenticateCrypto(this, cipher, title, request.rp)
+        if (lockedSave && withContext(IO) { controller.biometrics.isEnrolled() }) {
+            val key = controller.biometricKey(this, title, subtitle)
+            try {
+                saveLocked(request, client, store, key)
+            } finally {
+                key.fill(0)
+            }
+            return
+        }
+        val authenticated = if (!creating && inline != null && inline.member == null) inline.cipher else {
+            val cipher = withContext(IO) { store.prepareDecryptCipher() }
+                ?: return fail(NotAllowedError(), "Open Deadbolt and unlock it first.")
+            BiometricKeyStore(this).authenticateCrypto(this, cipher, title, subtitle)
+        }
         if (lockedSave) {
             // The AutoFill slot alone cannot write a member pack. Unlock inline, never
             // report a completed registration that requires a future visit to the app.
@@ -181,10 +210,17 @@ class PasskeyActivity : FragmentActivity() {
         }
     }
 
+    private suspend fun saveLocked(request: Ceremony, client: ClientData, store: AutofillKeyStore, key: ByteArray) {
+        controller.withRegistrationSession({
+            try { MobileSession.unlockBiometric(controller.dataDir, key) } finally { key.fill(0) }
+        }) { member -> complete(request, client, store, null, member) }
+    }
+
     private suspend fun complete(
         request: Ceremony, client: ClientData, store: AutofillKeyStore, cipher: Cipher?, temporary: MobileSession?,
     ) {
         val writer = if (creating) checkNotNull(temporary ?: controller.session) else null
+        val foregroundWriter = writer != null && controller.session === writer
         val viewers = mutableListOf<ViewerHandle>()
         try {
             val choices = withContext(IO) {
@@ -199,12 +235,13 @@ class PasskeyActivity : FragmentActivity() {
             if (creating && withContext(IO) { viewers.any { it.lookupRp(request.rp).any(request::excludes) } }) {
                 return fail(InvalidStateError(), "A passkey for this account already exists.")
             }
-            request.registration?.let { subtitle = "${request.rp}\n${it.user}" }
-            rows = choices.map { it.label }
-            val choice = choices[selected.await()]
-            rows = emptyList()
+            val choice = choices.singleOrNull() ?: run {
+                title = if (creating) "Choose a vault" else "Choose an account"
+                rows = choices.map { it.label }
+                try { choices[selected.await()] } finally { rows = emptyList() }
+            }
             title = if (creating) "Saving passkey…" else "Signing in…"
-            if (temporary == null && creating && controller.session !== writer) {
+            if (foregroundWriter && controller.session !== writer) {
                 return fail(NotAllowedError(), "The vault was locked.")
             }
             val answer = withContext(IO) { request.answer(choice.viewer, client, choice.hit) }

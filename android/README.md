@@ -104,6 +104,11 @@ that cancel returns to the caller, a duplicate exclusion is rejected and an
 unrelated RP never offers the account. Start with the vault locked and create
 then immediately use a passkey without switching to Deadbolt. Verify the main
 app is still locked. Repeat with a browser that uses Credential Manager.
+On Android 15+ with biometric unlock enabled, a single vault and one matching
+account, check that one fingerprint in the system picker completes each action
+without opening the main app, prompting again or showing a redundant choice.
+With several matching accounts, verify that a chooser appears after the
+fingerprint and cancellation returns no credential.
 
 Test nearby sign-in separately: register a disposable passkey only in Deadbolt
 on the phone. On a computer without that passkey, select the option to use a

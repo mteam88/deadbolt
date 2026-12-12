@@ -61,7 +61,7 @@
             android:exported="false"
             android:excludeFromRecents="true"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode|density|fontScale"
-            android:theme="@style/Theme.Deadbolt" />
+            android:theme="@style/Theme.Deadbolt.Passkey" />
 
         <!-- Only the app's own AutoFill service may start it, with the form's field ids. -->
         <activity

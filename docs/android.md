@@ -165,14 +165,21 @@ the count.
 
 ## Passkeys (Android 14+)
 
-Enroll a strong biometric, unlock the app once, then open **Settings › Manage
-passkey providers** and enable Deadbolt. This does not require choosing
+Enroll a strong biometric on Android. Unlock Deadbolt and enable **Settings ›
+Biometric unlock** for fingerprint-only saves while locked. Then open **Settings
+› Manage passkey providers** and enable Deadbolt. This does not require choosing
 Deadbolt for text-field AutoFill. On older Android versions the provider and
 its activity are disabled.
 
 - The system picker offers a generic Deadbolt entry when there are unexpired
   viewer bundles. It does not list accounts or know whether one matches until
-  you select Deadbolt, verify with a biometric and choose a vault or account.
+  you select Deadbolt and verify with a biometric. A single match or sole save
+  destination needs no second tap. If there are several, choose from a sheet.
+- On Android 15+ the picker can authorize the specific Android Keystore cipher
+  directly. Only that pending operation can use the result; it is taken once
+  and expires after two minutes. No account names or unlocked keys are cached
+  by the picker. When inline verification isn't available, Deadbolt uses the
+  Android biometric dialog over the calling app instead.
 - For native apps the provider fetches `https://<rpId>/.well-known/assetlinks.json`
   over HTTPS. It requires a direct `delegate_permission/common.get_login_creds`
   statement for the app package and signing certificate. No redirects, included

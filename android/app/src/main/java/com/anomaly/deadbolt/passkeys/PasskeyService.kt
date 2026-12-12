@@ -2,6 +2,7 @@ package com.anomaly.deadbolt.passkeys
 
 import android.app.PendingIntent
 import android.content.Intent
+import android.os.Build
 import android.os.CancellationSignal
 import android.os.OutcomeReceiver
 import androidx.annotation.RequiresApi
@@ -28,8 +29,8 @@ class PasskeyService : CredentialProviderService() {
 
     // Android adds the final provider request, so this intent must be mutable. A unique
     // identifier prevents concurrent selections from sharing the same PendingIntent.
-    private fun selection(action: String): PendingIntent = PendingIntent.getActivity(
-        this, 0, Intent(this, PasskeyActivity::class.java).setAction(action).setIdentifier(UUID.randomUUID().toString()),
+    private fun selection(action: String, id: String): PendingIntent = PendingIntent.getActivity(
+        this, 0, Intent(this, PasskeyActivity::class.java).setAction(action).setIdentifier(id),
         PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_ONE_SHOT,
     )
 
@@ -40,7 +41,12 @@ class PasskeyService : CredentialProviderService() {
     ) {
         if (cancellationSignal.isCanceled) return
         val entries = if (request is BeginCreatePublicKeyCredentialRequest && ready()) {
-            listOf(CreateEntry("Deadbolt", selection(CREATE), description = "Choose a vault after unlocking"))
+            val id = UUID.randomUUID().toString()
+            val intent = selection(CREATE, id)
+            val entry = if (Build.VERSION.SDK_INT >= 35) {
+                CreateEntry("Deadbolt", intent, biometricPromptData = PickerAuth.prepare(this, id, true))
+            } else CreateEntry("Deadbolt", intent)
+            listOf(entry)
         } else emptyList()
         callback.onResult(BeginCreateCredentialResponse(entries))
     }
@@ -52,7 +58,14 @@ class PasskeyService : CredentialProviderService() {
     ) {
         if (cancellationSignal.isCanceled) return
         val entries = if (ready()) request.beginGetCredentialOptions.filterIsInstance<BeginGetPublicKeyCredentialOption>()
-            .map { PublicKeyCredentialEntry(this, "Unlock Deadbolt", selection(GET), it) }
+            .map { option ->
+                val id = UUID.randomUUID().toString()
+                val intent = selection(GET, id)
+                if (Build.VERSION.SDK_INT >= 35) {
+                    PublicKeyCredentialEntry(this, "Deadbolt", intent, option,
+                        biometricPromptData = PickerAuth.prepare(this, id, false))
+                } else PublicKeyCredentialEntry(this, "Deadbolt", intent, option)
+            }
         else emptyList()
         callback.onResult(BeginGetCredentialResponse(entries))
     }

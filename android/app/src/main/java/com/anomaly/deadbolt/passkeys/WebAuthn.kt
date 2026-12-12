@@ -96,7 +96,7 @@ internal class Ceremony(
         return ClientData(data.b64(), data.sha256())
     }
 
-    /** Only called with a viewer unlocked for this operation, after an explicit selection. */
+    /** Only called with a viewer unlocked for this operation, after biometric verification and resolving any choices. */
     fun answer(viewer: ViewerHandle, client: ClientData, hit: ViewerHit?): String {
         val response = JSONObject().put("clientDataJSON", client.encoded)
         val extensions = JSONObject()
