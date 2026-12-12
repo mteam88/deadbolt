@@ -33,7 +33,7 @@ export AR_aarch64_linux_android="$TOOLCHAIN/llvm-ar"
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$TOOLCHAIN/aarch64-linux-android26-clang"
 
 # Android 15+ devices may use 16 KB ELF pages; a 4 KB-aligned LOAD segment is
-# rejected there. JNA's libjnidispatch.so already ships 16 KB (0x4000) aligned.
+# rejected there. Check packaged dependencies and RELRO after assembly too.
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="${CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS:+$CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS }-C link-arg=-Wl,-z,max-page-size=16384"
 
 # 1. Native cores (mobile + zero-KDF AutoFill viewer) for arm64 Android. Each
@@ -110,7 +110,9 @@ cp "$VIEWER_SO" "$ANDROID_DIR/app/src/main/jniLibs/arm64-v8a/libdeadbolt_viewer.
 if [[ -n "${DEBUG:-}" ]]; then
   echo "==> assembling debug APK and running unit tests"
   (cd "$ANDROID_DIR" && gradle :app:assembleDebug :app:testDebugUnitTest --console=plain)
-  echo "APK: $ANDROID_DIR/app/build/outputs/apk/debug/app-debug.apk"
+  APK="$ANDROID_DIR/app/build/outputs/apk/debug/app-debug.apk"
+  python3 "$ANDROID_DIR/check-pages.py" "$APK"
+  echo "APK: $APK"
   exit 0
 fi
 
@@ -136,6 +138,8 @@ echo "==> assembling release APK"
 
 APK="$ANDROID_DIR/app/build/outputs/apk/release/app-release.apk"
 [[ -f "$APK" ]] || { echo "missing $APK" >&2; exit 1; }
+
+python3 "$ANDROID_DIR/check-pages.py" "$APK"
 
 # 6. Publish to android/dist with checksum + one-tap download page.
 DIST="$ANDROID_DIR/dist"

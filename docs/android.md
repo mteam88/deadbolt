@@ -262,8 +262,8 @@ its `.sha256` and a download page); `android/README.md` covers the rest.
 - `isMinifyEnabled = false`: JNA and UniFFI's reflection and native callbacks
   must never be stripped.
 - 16 KB pages: both libraries are linked with
-  `-Wl,-z,max-page-size=16384`; check the APK with
-  `zipalign -c -P 16 -v 4` and the libraries with `llvm-readelf -lW`.
-  `arm64-v8a` only.
+  `-Wl,-z,max-page-size=16384`. `android/check-pages.py` checks APK entry
+  alignment and ELF `LOAD` and `GNU_RELRO` layout for all packaged libraries,
+  including JNA. Release builds are `arm64-v8a` only.
 - No analytics, trackers or crash reporters; the only network is iroh to
   the user's own devices.

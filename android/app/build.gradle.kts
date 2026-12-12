@@ -90,7 +90,7 @@ android {
 
 dependencies {
     // @aar is critical: it packages libjnidispatch.so for arm64-v8a in the APK.
-    implementation("net.java.dev.jna:jna:5.15.0@aar")
+    implementation("net.java.dev.jna:jna:5.19.1@aar")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
     implementation("androidx.credentials:credentials:1.6.0")
