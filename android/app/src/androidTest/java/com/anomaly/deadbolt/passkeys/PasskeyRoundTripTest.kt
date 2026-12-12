@@ -103,6 +103,8 @@ class PasskeyRoundTripTest {
             assertEquals(id, registration.getString("id"))
             val createResponse = registration.getJSONObject("response")
             checkClient(createResponse, "webauthn.create", challenge)
+            val transports = createResponse.getJSONArray("transports")
+            assertEquals(listOf("internal", "hybrid"), List(transports.length()) { transports.getString(it) })
             val attestation = CBORObject.DecodeFromBytes(createResponse.bytes("attestationObject"))
             assertEquals("none", attestation["fmt"].AsString())
             val data = ByteBuffer.wrap(attestation["authData"].GetByteString())

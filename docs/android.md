@@ -178,19 +178,30 @@ its activity are disabled.
   statement for the app package and signing certificate. No redirects, included
   files, private addresses or offline fallback. The Android client-data origin
   is derived from the APK signer.
-- Privileged browsers must pass AndroidX `CallingAppInfo.getOrigin` with the
-  package and release signatures in `res/raw/passkey_browsers.json` (a subset
-  of [Google's list](https://www.gstatic.com/gpm-passkeys-privileged-apps/apps.json)).
-  The browser enforces the web origin/RP relationship and supplies the client-data
-  hash. Deadbolt returns a placeholder for the browser to replace with its JSON.
+- Browsers and Google Play services must pass AndroidX `CallingAppInfo.getOrigin`
+  with the package and release signatures in `res/raw/passkey_browsers.json` (a
+  subset of [Google's list](https://www.gstatic.com/gpm-passkeys-privileged-apps/apps.json)).
+  The privileged caller checks the web origin/RP relationship and supplies the
+  client-data hash. It replaces the placeholder client data with its own JSON.
 - Registration uses the viewer's ES256 key generation, `none` attestation and
-  sealed outbox. The app repacks right away if unlocked. **If locked, open and
-  unlock Deadbolt before using or syncing the new passkey.** Existing passkeys
-  can sign while locked. Signing looks up the exact RP ID and, when supplied,
-  the allowed credential IDs. Private key bytes stay in Rust.
+  sealed outbox. Before returning success, Deadbolt repacks, verifies that the
+  exact credential can be read back and saves the refreshed viewer bundles.
+  If the app is locked, biometric unlock opens a session just for this save.
+  Without Deadbolt biometric unlock, enter the vault passphrase in the provider
+  after biometric verification. Neither flow unlocks the main app. A new passkey
+  is available locally right away; other devices need a vault sync.
+- Signing only needs the viewer. It checks the exact RP and any allowed credential
+  IDs. Private key bytes stay in Rust.
 
-The provider does not implement cross-device transport, enterprise attestation,
-PRF, large blobs or password entries. See [Android testing](../android/README.md#passkey-tests).
+**Signing in on a nearby computer:** use the phone's system camera to scan
+its passkey QR code, not Deadbolt's vault pairing or TOTP scanner. Registration
+returns the same `internal` and `hybrid` transport hints as AndroidX. Android
+handles proximity and transport; whether it offers Deadbolt depends on the
+system sending the request to Credential Manager. Enabling the provider does
+not move existing passkeys from other managers.
+
+The provider does not implement enterprise attestation, PRF, large blobs or
+password entries. See [Android testing](../android/README.md#passkey-tests).
 
 ## AutoFill
 

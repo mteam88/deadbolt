@@ -88,7 +88,10 @@ gradle :app:connectedDebugAndroidTest
 
 The device tests use a throwaway vault, not the installed user's vault. They
 check service discovery, caller identity and registration through assertion,
-including independent ECDSA verification. By default they run offline. To also
+including independent ECDSA verification. They also check immediate read-back
+across two vaults, transport hints, the installed Play services signer (when
+visible), and decoding synthetic pairing and OTP QR images. The tests do not
+use a camera or a second device. By default they run offline. To also
 exercise live Digital Asset Links, serve a statement for `com.anomaly.deadbolt.debug`
 and its debug signing certificate on a test domain you control, then pass
 `-Pandroid.testInstrumentationRunnerArguments.passkeyTestRp=<domain>` to Gradle.
@@ -97,5 +100,14 @@ The tests do not automate system UI. For an interactive smoke test, follow
 [setup](../docs/android.md#passkeys-android-14), register a disposable account in
 a Credential Manager client, then sign in with and without an allow list. Check
 that cancel returns to the caller, a duplicate exclusion is rejected and an
-unrelated RP never offers the account. Repeat after locking and reopening the
-vault, and with a browser that routes requests through Credential Manager.
+unrelated RP never offers the account. Start with the vault locked and create
+then immediately use a passkey without switching to Deadbolt. Verify the main
+app is still locked. Repeat with a browser that uses Credential Manager.
+
+Test nearby sign-in separately: register a disposable passkey only in Deadbolt
+on the phone. On a computer without that passkey, select the option to use a
+phone, with Bluetooth enabled on both devices. Scan the QR with the phone's
+system camera. Confirm that Android offers **Deadbolt**, that selecting it and
+verifying the biometric signs in to the same test account on the computer, and
+that cancelling leaves the computer signed out. A local browser sign-in or
+successful scan alone does not test this path.

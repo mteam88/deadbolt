@@ -111,7 +111,9 @@ internal class Ceremony(
             val created = viewer.createPasskey(request, true, time)
             response.put("attestationObject", created.attestationObject.b64())
                 .put("authenticatorData", created.authenticatorData.b64()).put("publicKey", created.publicKey.b64())
-                .put("transports", JSONArray().put("internal")).put("publicKeyAlgorithm", -7)
+                // Match AndroidX: a site may reuse these hints to filter its next sign-in.
+                // Android, not the vault scanner, handles the nearby-phone (hybrid) flow.
+                .put("transports", JSONArray(listOf("internal", "hybrid"))).put("publicKeyAlgorithm", -7)
             if (registration.reportResidentKey) extensions.put("credProps", JSONObject().put("rk", true))
             created.credentialId
         } else {
