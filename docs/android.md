@@ -190,6 +190,11 @@ its activity are disabled.
   subset of [Google's list](https://www.gstatic.com/gpm-passkeys-privileged-apps/apps.json)).
   The privileged caller checks the web origin/RP relationship and supplies the
   client-data hash. It replaces the placeholder client data with its own JSON.
+- The development RP `localhost` is accepted only from a verified browser
+  caller with the exact host `localhost` (HTTP or HTTPS, including custom
+  ports). It never triggers a native app association lookup. Imports and
+  ceremonies use the same site ID validator; the importer reports the reason
+  for rejection without guessing a replacement host or echoing the raw ID.
 - Registration uses the viewer's ES256 key generation, `none` attestation and
   sealed outbox. Before returning success, Deadbolt repacks, verifies that the
   exact credential can be read back and saves the refreshed viewer bundles.

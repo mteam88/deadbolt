@@ -63,7 +63,7 @@ class CeremonyTest {
 
     @Test fun rpMustBeARegistrableDomainNotAUrlOrAnAddress() {
         for (host in listOf(
-            "", "localhost", "github.io", "co.uk", "com", "192.168.0.1", "[::1]", "example.org:443",
+            "", "intranet", "github.io", "co.uk", "com", "192.168.0.1", "[::1]", "example.org:443",
             "example.org@elsewhere.net", "https://example.org", "example.org/path", "x..org", "-a.org",
             "a-.org", "example.org.", "a".repeat(64) + ".org",
         )) reject { validRp(host) }
@@ -72,12 +72,12 @@ class CeremonyTest {
 
     @Test fun browserNeedsAnHttpsOriginAndExactlyTheBrowserHash() {
         val supplied = ByteArray(32) { 9 }
-        assertArrayEquals(supplied, browserClient("https://login.example.org:8443", supplied).hash)
+        assertArrayEquals(supplied, browserClient("https://login.example.org:8443", supplied, "example.org").hash)
         for (bad in listOf("http://example.org", "https://x@example.org", "https://example.org/x",
             "https://example.org?x", "https://example.org#x", "https://example.org//", "android:apk-key-hash:a")) {
-            reject { browserClient(bad, supplied) }
+            reject { browserClient(bad, supplied, "example.org") }
         }
-        for (bad in listOf(null, ByteArray(31), ByteArray(33))) reject { browserClient("https://example.org", bad) }
+        for (bad in listOf(null, ByteArray(31), ByteArray(33))) reject { browserClient("https://example.org", bad, "example.org") }
     }
 
     @Test fun nativeDelegationRequiresOneCompleteStatement() {
@@ -117,5 +117,19 @@ class CeremonyTest {
         reject { request(values.replace("BA", "invalid!")) }
         reject { request("""{"eval":{"second":"BA"}}""") }
         reject { Ceremony.parse(create.dropLast(1) + """, "extensions":{"prf":$values}}""", true) }
+    }
+
+    @Test fun localhostIsAnExactBrowserOriginExceptionOnly() {
+        val hash = ByteArray(32) { 1 }
+        val local = Ceremony.parse(get.replace("example.org", "localhost"), false)
+        assertEquals("localhost", local.rp)
+        for (origin in listOf("http://localhost:8000", "https://localhost")) {
+            assertArrayEquals(hash, browserClient(origin, hash, local.rp).hash)
+            reject { browserClient(origin, hash, "example.org") }
+        }
+        for (origin in listOf("https://example.org", "http://localhost.example.org", "https://app.localhost",
+            "http://127.0.0.1", "http://localhost.", "http://localhost@evil.example", "http://localhost/path")) {
+            reject { browserClient(origin, hash, local.rp) }
+        }
     }
 }

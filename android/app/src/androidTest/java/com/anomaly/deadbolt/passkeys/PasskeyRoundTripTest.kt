@@ -158,7 +158,7 @@ class PasskeyRoundTripTest {
                     }
                     assertTrue(verifyNative(response.bytes("clientDataJSON").sha256()))
                     assertFalse(verifyNative(createResponse.bytes("clientDataJSON").sha256()))
-                    val web = browserClient("https://$rp", ByteArray(32) { 6 })
+                    val web = browserClient("https://$rp", ByteArray(32) { 6 }, rp)
                     val signed = JSONObject(request.answer(viewer, web, hit)).getJSONObject("response")
                     Signature.getInstance("SHA256withECDSA").run {
                         initVerify(publicKey)

@@ -119,7 +119,7 @@ class TransferTest {
             base.replace("AQ", "A!"), base.replace("Ag", "Ah"), base.replace("Ag", "+_8="),
             base.replace("Aw", "bad!"), base.replace("key\":\"Aw", "absent\":\"Aw"),
             base.replace("\"AQ\"", "null"), base.replace("\"alice\"", "\"alice\",\"userDisplayName\":{}"))
-        assertEquals(mapOf(Rejection.RP to 1, Rejection.USER to 1, Rejection.HANDLE to 2, Rejection.ID to 2,
+        assertEquals(mapOf(Rejection.RP_URL to 1, Rejection.USER to 1, Rejection.HANDLE to 2, Rejection.ID to 2,
             Rejection.KEY to 1, Rejection.MISSING_KEY to 1, Rejection.DISPLAY to 1), result.reasons)
         assertTrue(result.entries.isEmpty())
         assertFalse(result.explanation.contains("bad!"))
@@ -173,5 +173,16 @@ class TransferTest {
         assertEquals(1, result.entries.size)
         assertEquals(mapOf(Rejection.CRED_BLOB to 2, Rejection.LARGE_BLOB to 2, Rejection.PAYMENT to 2,
             Rejection.EXTENSION to 1, Rejection.ID to 1), result.reasons)
+    }
+
+    @Test fun siteIdsAreNeverGuessedOrEchoedInTheError() {
+        val sites = listOf("localhost", "", "https://example.org", "example.org:8443", "127.0.0.1", "[::1]",
+            "github.io", "co.uk", "intranet", "bücher.example", "example.org.", "invalid_name.example")
+        val result = read(*sites.map { base.replace("example.org", it) }.toTypedArray())
+        assertEquals("localhost", result.entries.single().service)
+        assertEquals(mapOf(Rejection.RP_MISSING to 1, Rejection.RP_URL to 2, Rejection.RP_IP to 2,
+            Rejection.RP_SUFFIX to 2, Rejection.RP_SINGLE to 1, Rejection.RP_UNICODE to 1, Rejection.RP to 2), result.reasons)
+        assertFalse(result.explanation.contains("example.org"))
+        result.discard()
     }
 }

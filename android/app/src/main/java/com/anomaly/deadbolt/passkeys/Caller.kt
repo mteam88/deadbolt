@@ -15,9 +15,14 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.json.JSONArray
 
 /** Chrome and other signed browsers supply a client-data hash, not the page's JSON. */
-internal fun browserClient(origin: String, hash: ByteArray?): ClientData {
+internal fun browserClient(origin: String, hash: ByteArray?, rp: String): ClientData {
     val url = origin.toHttpUrl()
-    require(url.isHttps && url.encodedPath == "/" && url.query == null && url.fragment == null)
+    // Local development is browser-only. Neither subdomains nor other origins
+    // can use the localhost exception, even through Related Origin Requests.
+    val local = rp == "localhost"
+    require((url.host == "localhost") == local)
+    require(url.isHttps || (local && url.scheme == "http"))
+    require(url.encodedPath == "/" && url.query == null && url.fragment == null)
     require(origin.removeSuffix("/") == url.toString().dropLast(1))
     require(url.username.isEmpty() && url.password.isEmpty() && hash?.size == 32)
     // The browser validates RP IDs (including Related Origin Requests) and replaces the placeholder.
@@ -72,8 +77,8 @@ private fun assetLinks(rp: String): String {
 internal fun Ceremony.authorize(context: Context, caller: CallingAppInfo, hash: ByteArray?): ClientData {
     val allowlist = context.resources.openRawResource(R.raw.passkey_browsers).bufferedReader().use { it.readText() }
     val origin = caller.getOrigin(allowlist)
-    if (origin != null) return browserClient(origin, hash)
-    require(hash == null)
+    if (origin != null) return browserClient(origin, hash, rp)
+    require(rp != "localhost" && hash == null)
     val info = caller.signingInfoCompat
     require(!info.hasMultipleSigners)
     val signer = info.apkContentsSigners.single().toByteArray().sha256()

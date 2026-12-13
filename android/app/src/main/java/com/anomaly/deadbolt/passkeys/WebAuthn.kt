@@ -2,7 +2,7 @@ package com.anomaly.deadbolt.passkeys
 
 import java.security.MessageDigest
 import java.util.Base64
-import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import uniffi.deadbolt_viewer.OutboxPasskeyRequest
@@ -33,11 +33,27 @@ private fun JSONObject.descriptors(name: String): List<ByteArray> {
 
 private val label = Regex("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 
+internal enum class RpProblem { MISSING, MALFORMED, NON_ASCII, URL, IP, SINGLE_LABEL, PUBLIC_SUFFIX }
+internal class InvalidRp(val problem: RpProblem) : IllegalArgumentException()
+
+/** Import and live ceremonies must agree. Never repair the RP by stripping
+ * a port, trailing dot or URL scheme: the signature is bound to the RP. */
 internal fun validRp(domain: String): String {
+    if (domain.isBlank()) throw InvalidRp(RpProblem.MISSING)
+    if (domain.length > 253) throw InvalidRp(RpProblem.MALFORMED)
+    if (domain.any { it.code > 127 }) throw InvalidRp(RpProblem.NON_ASCII)
     val host = domain.lowercase()
-    require(host.length <= 253 && host.split('.').all { label.matches(it) })
-    val url = "https://$host/".toHttpUrl()
-    require(url.host == host && url.topPrivateDomain() != null)
+    // The vault's site::valid_rp_id also permits this exact development RP.
+    if (host == "localhost") return host
+    if (host.count { it == ':' } >= 2 && host.none { it in "/?#@" }) throw InvalidRp(RpProblem.IP)
+    if (host.any { it in ":/?#@" }) throw InvalidRp(RpProblem.URL)
+    val labels = host.split('.')
+    if (!labels.all { label.matches(it) }) throw InvalidRp(RpProblem.MALFORMED)
+    if (labels.size == 1) throw InvalidRp(RpProblem.SINGLE_LABEL)
+    if (host.all { it.isDigit() || it == '.' }) throw InvalidRp(RpProblem.IP)
+    val url = "https://$host/".toHttpUrlOrNull() ?: throw InvalidRp(RpProblem.MALFORMED)
+    if (url.host != host) throw InvalidRp(RpProblem.MALFORMED)
+    if (url.topPrivateDomain() == null) throw InvalidRp(RpProblem.PUBLIC_SUFFIX)
     return host
 }
 

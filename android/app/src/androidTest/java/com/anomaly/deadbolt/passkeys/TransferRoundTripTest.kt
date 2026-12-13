@@ -86,9 +86,15 @@ class TransferRoundTripTest {
         transfer.discard()
     }
 
-    @Test fun importedPasskeySignsWithOriginalKeyAndReimportIsSkipped() = inVault { s, vault ->
+    @Test fun importedPasskeySignsWithOriginalKeyAndReimportIsSkipped() =
+        checkImportedPasskey("example.org", "https://example.org")
+
+    @Test fun localDevelopmentPasskeyKeepsExactRpThroughImportAndSigning() =
+        checkImportedPasskey("localhost", "http://localhost:8000")
+
+    private fun checkImportedPasskey(rp: String, origin: String) = inVault { s, vault ->
         val pair = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
-        val key = """{"type":"passkey","rpId":"example.org","username":"alice","userHandle":"AQID","credentialId":"${ByteArray(32){it.toByte()}.b64()}","key":"${Base64.getEncoder().encodeToString(pair.private.encoded)}","fido2Extensions":{"payments":false,"credBlob":null}}"""
+        val key = """{"type":"passkey","rpId":"$rp","username":"alice","userHandle":"AQID","credentialId":"${ByteArray(32){it.toByte()}.b64()}","key":"${Base64.getEncoder().encodeToString(pair.private.encoded)}","fido2Extensions":{"payments":false,"credBlob":null}}"""
         val json = """{"version":{"major":1,"minor":0},"accounts":[{"items":[{"credentials":[$key]}]}]}"""
         val transfer = providerTransfer("test", json, "passkey")
         Review.load(s, vault, "test", transfer).rows.single().write(s, vault)
@@ -98,9 +104,9 @@ class TransferRoundTripTest {
         val pack = s.repackForAutofill(vault, now)
         ViewerHandle.open(pack.vaultDir, pack.bundle, now).use { viewer ->
             pack.bundle.fill(0)
-            val rp = "example.org"
+            assertTrue(viewer.lookupRp(if (rp == "localhost") "example.org" else "localhost").isEmpty())
             val request = Ceremony.parse("""{"challenge":"${ByteArray(32){1}.b64()}","rpId":"$rp"}""", false)
-            val web = browserClient("https://$rp", ByteArray(32) { 2 })
+            val web = browserClient(origin, ByteArray(32) { 2 }, rp)
             val reply = JSONObject(request.answer(viewer, web, viewer.lookupRp(rp).single())).getJSONObject("response")
             fun field(name: String) = Base64.getUrlDecoder().decode(reply.getString(name))
             Signature.getInstance("SHA256withECDSA").run {
@@ -131,7 +137,7 @@ class TransferRoundTripTest {
             pack.bundle.fill(0)
             val rp = "example.org"
             val hit = viewer.lookupRp(rp).single()
-            val web = browserClient("https://$rp", ByteArray(32) { 2 })
+            val web = browserClient("https://$rp", ByteArray(32) { 2 }, rp)
             val plain = """{"challenge":"${ByteArray(32){1}.b64()}","rpId":"$rp"}"""
             val bare = JSONObject(Ceremony.parse(plain, false).answer(viewer, web, hit))
             assertFalse(bare.getJSONObject("clientExtensionResults").has("prf"))
@@ -183,7 +189,7 @@ class TransferRoundTripTest {
             val hits = viewer.lookupRp("example.org")
             assertEquals(25, hits.size)
             val request = Ceremony.parse("""{"challenge":"AQID","rpId":"example.org","extensions":{"prf":{"eval":{"first":""}}}}""", false)
-            val web = browserClient("https://example.org", ByteArray(32) { 3 })
+            val web = browserClient("https://example.org", ByteArray(32) { 3 }, "example.org")
             for (hit in hits) {
                 val i = requireNotNull(hit.passkeyCredentialId).single().toInt()
                 val reply = JSONObject(request.answer(viewer, web, hit))

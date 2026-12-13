@@ -1,5 +1,7 @@
 package com.anomaly.deadbolt.transfer
 
+import com.anomaly.deadbolt.passkeys.InvalidRp
+import com.anomaly.deadbolt.passkeys.RpProblem
 import com.anomaly.deadbolt.passkeys.b64
 import com.anomaly.deadbolt.passkeys.validRp
 import com.google.common.io.BaseEncoding
@@ -32,7 +34,10 @@ internal enum class Rejection(val label: String) {
     CRED_BLOB("Credential data present (credBlob)"), LARGE_BLOB("Stored file present (largeBlob)"),
     CRED_FORMAT("Invalid credBlob format"), LARGE_FORMAT("Invalid largeBlob format"),
     PAYMENT("Payment confirmation"), EXTENSION("Unrecognized passkey extension"),
-    RP("Invalid site ID"), USER("Missing or invalid account name"), DISPLAY("Invalid display name"),
+    RP("Malformed site ID"), RP_MISSING("Missing site ID"), RP_URL("Site ID contains a URL or port"),
+    RP_IP("IP address instead of a site ID"), RP_SUFFIX("Public suffix instead of a site"),
+    RP_SINGLE("Single-label site other than localhost"), RP_UNICODE("Non-ASCII site ID"),
+    USER("Missing or invalid account name"), DISPLAY("Invalid display name"),
     HANDLE("Invalid user handle"), ID("Invalid credential ID"), KEY("Invalid signing key encoding"),
     MISSING_KEY("Missing signing key"), CODE("Unsupported verification code"), OTHER("Invalid entry"),
 }
@@ -243,9 +248,24 @@ private fun JSONObject.optionalLabel(name: String): String? {
     return (opt(name) as? String ?: throw IllegalArgumentException()).label().ifBlank { null }
 }
 
+private fun JSONObject.importRp(issues: MutableSet<Rejection>): String? = try {
+    validRp((opt("rpId") as? String).orEmpty())
+} catch (e: InvalidRp) {
+    issues.add(when (e.problem) {
+        RpProblem.MISSING -> Rejection.RP_MISSING
+        RpProblem.MALFORMED -> Rejection.RP
+        RpProblem.NON_ASCII -> Rejection.RP_UNICODE
+        RpProblem.URL -> Rejection.RP_URL
+        RpProblem.IP -> Rejection.RP_IP
+        RpProblem.SINGLE_LABEL -> Rejection.RP_SINGLE
+        RpProblem.PUBLIC_SUFFIX -> Rejection.RP_SUFFIX
+    })
+    null
+}
+
 private fun JSONObject.passkey(): Incoming.Passkey {
     val issues = linkedSetOf<Rejection>()
-    val rp = issues.checkField(Rejection.RP) { validRp(opt("rpId") as? String ?: throw IllegalArgumentException()) }
+    val rp = importRp(issues)
     val display = issues.checkField(Rejection.DISPLAY) { optionalLabel("userDisplayName") }
     val username = issues.checkField(Rejection.USER) {
         val name = optionalLabel("username")
