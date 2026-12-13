@@ -1,8 +1,6 @@
 package com.anomaly.deadbolt.ui
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -10,14 +8,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -32,12 +27,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
 import com.anomaly.deadbolt.crypto.BiometricKeyStore
+import com.anomaly.deadbolt.state.Phase
 import com.anomaly.deadbolt.state.VaultController
 import com.anomaly.deadbolt.state.VaultUiState
 import com.anomaly.deadbolt.ui.theme.Accent
 import com.anomaly.deadbolt.ui.theme.TextMuted
 import com.anomaly.deadbolt.ui.theme.TextPrimary
-import com.anomaly.deadbolt.ui.theme.Warn
+
+internal val VaultUiState.canUnlockWithBiometrics: Boolean
+    get() = phase == Phase.Locked && biometricEnrolled &&
+        biometricAvailability == BiometricKeyStore.Availability.Ready
 
 @Composable
 fun UnlockScreen(
@@ -45,7 +44,7 @@ fun UnlockScreen(
     state: VaultUiState,
     activity: FragmentActivity,
 ) {
-    var passphrase by remember { mutableStateOf("") }
+    var useBackup by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -68,6 +67,26 @@ fun UnlockScreen(
         )
         Spacer(Modifier.height(28.dp))
 
+        if (state.canUnlockWithBiometrics && !useBackup) {
+            PrimaryButton(
+                text = "Unlock with biometrics",
+                enabled = !state.busy,
+                loading = state.busy,
+                onClick = { controller.unlockBiometric(activity) },
+            )
+            Spacer(Modifier.height(10.dp))
+            SecondaryButton(
+                text = "Use backup passphrase",
+                icon = Icons.Rounded.Lock,
+                enabled = !state.busy,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = { useBackup = true },
+            )
+            return@Column
+        }
+
+        // Do not retain typed text when switching back to the biometric prompt.
+        var passphrase by remember { mutableStateOf("") }
         DeadboltTextField(
             value = passphrase,
             onValueChange = { passphrase = it },
@@ -84,7 +103,7 @@ fun UnlockScreen(
             onClick = { controller.unlock(passphrase) },
         )
 
-        if (state.biometricEnrolled) {
+        if (state.canUnlockWithBiometrics) {
             Spacer(Modifier.height(10.dp))
             SecondaryButton(
                 text = "Unlock with biometrics",
@@ -92,7 +111,10 @@ fun UnlockScreen(
                 enabled = !state.busy,
                 color = Accent,
                 modifier = Modifier.fillMaxWidth(),
-                onClick = { controller.unlockBiometric(activity) },
+                onClick = {
+                    useBackup = false
+                    controller.unlockBiometric(activity)
+                },
             )
         }
     }
