@@ -54,15 +54,18 @@ internal class Ceremony(
     val challenge: String,
     val registration: Registration?,
     val allowed: List<ByteArray>,
+    val prf: Prf?,
 ) {
     companion object {
         fun parse(json: String, create: Boolean): Ceremony {
             require(json.length in 1..131072)
             val body = JSONObject(json)
             val challenge = body.text("challenge").decode(4096).b64()
-            if (!create) return Ceremony(
-                validRp(body.text("rpId")), challenge, null, body.descriptors("allowCredentials"),
-            )
+            val ext = body.optJSONObject("extensions")
+            if (!create) {
+                val allowed = body.descriptors("allowCredentials")
+                return Ceremony(validRp(body.text("rpId")), challenge, null, allowed, Prf.parse(ext, allowed, false))
+            }
             val rp = validRp(body.getJSONObject("rp").text("id"))
             val user = body.getJSONObject("user")
             require(body.getJSONArray("pubKeyCredParams").objects().any {
@@ -71,14 +74,13 @@ internal class Ceremony(
             val selection = body.optJSONObject("authenticatorSelection")
             require(selection?.optString("authenticatorAttachment") != "cross-platform")
             require(body.optString("attestation") != "enterprise")
-            val ext = body.optJSONObject("extensions")
             require(ext?.optBoolean("enforceCredentialProtectionPolicy") != true)
             require(ext?.optJSONObject("largeBlob")?.optString("support") != "required")
             val registration = Registration(
                 user.text("name"), user.optString("displayName").takeIf { it.isNotBlank() },
                 user.text("id").decode(64), body.descriptors("excludeCredentials"), ext?.optBoolean("credProps") == true,
             )
-            return Ceremony(rp, challenge, registration, emptyList())
+            return Ceremony(rp, challenge, registration, emptyList(), Prf.parse(ext, emptyList(), true))
         }
     }
 
@@ -115,11 +117,28 @@ internal class Ceremony(
                 // Android, not the vault scanner, handles the nearby-phone (hybrid) flow.
                 .put("transports", JSONArray(listOf("internal", "hybrid"))).put("publicKeyAlgorithm", -7)
             if (registration.reportResidentKey) extensions.put("credProps", JSONObject().put("rk", true))
+            // New registrations don't have imported PRF keys. Never claim support for them.
+            if (prf != null) extensions.put("prf", JSONObject().put("enabled", false))
             created.credentialId
         } else {
             require(hit != null && matches(hit))
-            val signed = viewer.signPasskey(hit.itemId, rp, client.hash, true, time)
-            check(signed.credentialId.contentEquals(hit.passkeyCredentialId))
+            val expected = requireNotNull(hit.passkeyCredentialId)
+            val inputs = prf?.inputsFor(expected).orEmpty()
+            val reply = viewer.signPasskeyWithPrf(hit.itemId, rp, client.hash, true, time, inputs)
+            val signed = reply.assertion
+            try {
+                check(signed.credentialId.contentEquals(expected))
+                if (prf != null) {
+                    val output = JSONObject()
+                    if (reply.results.isNotEmpty()) {
+                        check(reply.results.size == inputs.size && reply.results.all { it.size == 32 })
+                        val results = JSONObject().put("first", reply.results[0].b64())
+                        if (reply.results.size == 2) results.put("second", reply.results[1].b64())
+                        output.put("results", results)
+                    }
+                    extensions.put("prf", output)
+                }
+            } finally { reply.results.forEach { it.fill(0) } }
             response.put("authenticatorData", signed.authenticatorData.b64()).put("signature", signed.signature.b64())
             if (signed.userHandle.isNotEmpty()) response.put("userHandle", signed.userHandle.b64())
             signed.credentialId

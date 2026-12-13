@@ -262,6 +262,21 @@ impl<R: BlockReader> PackViewer<R> {
         client_data_hash: &[u8],
         verified: bool,
     ) -> Result<ViewerPasskeyAssertion> {
+        self.sign_with_prf(item_id, rp_id, client_data_hash, verified, &[])
+            .map(|(assertion, _)| assertion)
+    }
+
+    pub(crate) fn sign_with_prf(
+        &self,
+        item_id: &str,
+        rp_id: &str,
+        client_data_hash: &[u8],
+        verified: bool,
+        inputs: &[Vec<u8>],
+    ) -> Result<(ViewerPasskeyAssertion, Vec<Vec<u8>>)> {
+        if !verified && !inputs.is_empty() {
+            return Err(ViewerError::invalid("PRF requires user verification"));
+        }
         self.ensure_live()?;
         let hash: &[u8; 32] = client_data_hash
             .try_into()
@@ -300,12 +315,16 @@ impl<R: BlockReader> PackViewer<R> {
         let (authenticator_data, signature) =
             webauthn::assert_hash(&rp, &pk_der, hash, verified)
                 .map_err(|err| ViewerError::corrupt(err.to_string()))?;
-        Ok(ViewerPasskeyAssertion {
-            credential_id,
-            user_handle,
-            authenticator_data,
-            signature,
-        })
+        let results = webauthn::prf::evaluate_verified(&pk_der, inputs).map_err(corrupt)?;
+        Ok((
+            ViewerPasskeyAssertion {
+                credential_id,
+                user_handle,
+                authenticator_data,
+                signature,
+            },
+            results,
+        ))
     }
 
     /// Generates a new P-256 passkey and `none` attestation inside `Zeroizing`

@@ -80,7 +80,7 @@ class TransferRoundTripTest {
         val transfer = providerTransfer("test", json, "passkey")
         assertEquals(27, transfer.offered)
         assertEquals(2, transfer.entries.size)
-        assertEquals(mapOf(Rejection.PRF to 25), transfer.reasons)
+        assertEquals(mapOf(Rejection.PRF_ALGORITHM to 25), transfer.reasons)
         transfer.discard()
     }
 
@@ -106,6 +106,92 @@ class TransferRoundTripTest {
                 update(field("authenticatorData"))
                 update(web.hash)
                 assertTrue(verify(field("signature")))
+            }
+        }
+    }
+
+    @Test fun importedPrfMatchesIndependentAndroidHmacAfterRepacking() = inVault { s, vault ->
+        val pair = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
+        val id = ByteArray(16) { (255 - it).toByte() }.b64()
+        val uv = ByteArray(32) { it.toByte() }
+        val other = ByteArray(32) { (63 - it).toByte() }
+        val key = """{"type":"passkey","rpId":"example.org","username":"alice","userHandle":"AQID","credentialId":"$id",
+            "key":"${pair.private.encoded.b64()}","fido2Extensions":{"payments":false,"hmacCredentials":{
+            "algorithm":"hmac-sha256","credWithUV":"${uv.b64()}","credWithoutUV":"${other.b64()}"}}}"""
+        val json = """{"version":{"major":1},"accounts":[{"items":[{"credentials":[$key]}]}]}"""
+        val transfer = providerTransfer("test", json, "passkey")
+        Review.load(s, vault, "test", transfer).rows.single().write(s, vault)
+        assertNotNull(Review.load(s, vault, "test", transfer).rows.single().skip)
+        transfer.discard()
+        val now = System.currentTimeMillis().toULong() / 1000u
+        val pack = s.repackForAutofill(vault, now)
+        ViewerHandle.open(pack.vaultDir, pack.bundle, now).use { viewer ->
+            pack.bundle.fill(0)
+            val rp = "example.org"
+            val hit = viewer.lookupRp(rp).single()
+            val web = browserClient("https://$rp", ByteArray(32) { 2 })
+            val plain = """{"challenge":"${ByteArray(32){1}.b64()}","rpId":"$rp"}"""
+            val bare = JSONObject(Ceremony.parse(plain, false).answer(viewer, web, hit))
+            assertFalse(bare.getJSONObject("clientExtensionResults").has("prf"))
+            val one = "example encryption input".toByteArray()
+            val two = ByteArray(32) { 5 }
+            val request = Ceremony.parse(plain.dropLast(1) + """, "allowCredentials":[{"type":"public-key","id":"$id"}],
+                "extensions":{"prf":{"eval":{"first":"AQ"},"evalByCredential":{"$id":{"first":"${one.b64()}","second":"${two.b64()}"}}}}}""", false)
+            val reply = JSONObject(request.answer(viewer, web, hit))
+            val results = reply.getJSONObject("clientExtensionResults").getJSONObject("prf").getJSONObject("results")
+            fun independent(input: ByteArray) = javax.crypto.Mac.getInstance("HmacSHA256").run {
+                init(javax.crypto.spec.SecretKeySpec(uv, "HmacSHA256"))
+                doFinal(("WebAuthn PRF\u0000".toByteArray() + input).sha256()).b64()
+            }
+            assertEquals(independent(one), results.getString("first"))
+            assertEquals(independent(two), results.getString("second"))
+            val response = reply.getJSONObject("response")
+            Signature.getInstance("SHA256withECDSA").run {
+                initVerify(pair.public)
+                update(Base64.getUrlDecoder().decode(response.getString("authenticatorData")))
+                update(web.hash)
+                assertTrue(verify(Base64.getUrlDecoder().decode(response.getString("signature"))))
+            }
+            assertTrue(runCatching { viewer.signPasskeyWithPrf(hit.itemId, rp, web.hash, false, 0uL, listOf(one)) }.isFailure)
+            assertTrue(runCatching { viewer.signPasskeyWithPrf(hit.itemId, "other.org", web.hash, true, 0uL, listOf(one)) }.isFailure)
+        }
+    }
+
+    @Test fun mixedBatchImportsOnceAndRetainsPrfPerCredential() = inVault { s, vault ->
+        val generator = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }
+        val records = List(25) { i ->
+            val key = generator.generateKeyPair().private.encoded.b64()
+            val ext = if (i < 19) """{"hmacCredentials":{"algorithm":"hmac-sha256",
+                "credWithUV":"${ByteArray(32){i.toByte()}.b64()}","credWithoutUV":"${ByteArray(32){99}.b64()}"}}""" else "null"
+            """{"type":"passkey","rpId":"example.org","username":"test$i","userHandle":"AQID",
+                "credentialId":"${byteArrayOf(i.toByte()).b64()}","key":"$key","fido2Extensions":$ext}"""
+        }
+        val json = """{"version":{"major":1},"accounts":[{"items":[{"credentials":[${records.joinToString()}]}]}]}"""
+        val transfer = providerTransfer("test", json, "passkey")
+        val rows = Review.load(s, vault, "test", transfer).rows
+        assertEquals(25, rows.size)
+        rows.forEach { it.write(s, vault) }
+        assertEquals(25, Review.load(s, vault, "test", transfer).rows.count { it.skip != null })
+        transfer.discard()
+        val now = System.currentTimeMillis().toULong() / 1000u
+        val pack = s.repackForAutofill(vault, now)
+        ViewerHandle.open(pack.vaultDir, pack.bundle, now).use { viewer ->
+            pack.bundle.fill(0)
+            val hits = viewer.lookupRp("example.org")
+            assertEquals(25, hits.size)
+            val request = Ceremony.parse("""{"challenge":"AQID","rpId":"example.org","extensions":{"prf":{"eval":{"first":""}}}}""", false)
+            val web = browserClient("https://example.org", ByteArray(32) { 3 })
+            for (hit in hits) {
+                val i = requireNotNull(hit.passkeyCredentialId).single().toInt()
+                val reply = JSONObject(request.answer(viewer, web, hit))
+                val prf = reply.getJSONObject("clientExtensionResults").getJSONObject("prf")
+                if (i >= 19) assertFalse(prf.has("results")) else {
+                    val expected = javax.crypto.Mac.getInstance("HmacSHA256").run {
+                        init(javax.crypto.spec.SecretKeySpec(ByteArray(32){i.toByte()}, "HmacSHA256"))
+                        doFinal("WebAuthn PRF\u0000".toByteArray().sha256()).b64()
+                    }
+                    assertEquals(expected, prf.getJSONObject("results").getString("first"))
+                }
             }
         }
     }

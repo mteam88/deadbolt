@@ -99,4 +99,23 @@ class CeremonyTest {
         }
         assertTrue(publicAddress(InetAddress.getByName("1.1.1.1")))
     }
+
+    @Test fun prfPerCredentialRequiresAnAllowedCanonicalIdAndOverridesTheFallback() {
+        val allowed = """[{"type":"public-key","id":"AQ"},{"type":"public-key","id":"Ag"}]"""
+        val values = """{"eval":{"first":"Aw"},"evalByCredential":{"AQ":{"first":"","second":"BA"}}}"""
+        fun request(input: String, ids: String = allowed) = Ceremony.parse(
+            get.dropLast(1) + """, "allowCredentials":$ids,"extensions":{"prf":$input}}""", false)
+        val prf = requireNotNull(request(values).prf)
+        val pair = prf.inputsFor(byteArrayOf(1))
+        assertEquals(2, pair.size)
+        assertTrue(pair.first().isEmpty())
+        assertArrayEquals(byteArrayOf(4), pair.last())
+        assertArrayEquals(byteArrayOf(3), prf.inputsFor(byteArrayOf(2)).single())
+        reject { request(values, "[]") }
+        reject { request(values.replace("AQ", "AA")) }
+        reject { request(values.replace("AQ", "AQ==")) }
+        reject { request(values.replace("BA", "invalid!")) }
+        reject { request("""{"eval":{"second":"BA"}}""") }
+        reject { Ceremony.parse(create.dropLast(1) + """, "extensions":{"prf":$values}}""", true) }
+    }
 }

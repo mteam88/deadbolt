@@ -72,7 +72,9 @@ internal fun Choice.write(s: MobileSession, vault: String) {
     check(skip == null)
     when (val item = entry) {
         is Incoming.Passkey -> with(item.value) {
-            s.importPasskey(vault, rpId, userName, userHandle, credentialId, privateKeyPkcs8, displayName, title)
+            val prf = item.prf
+            if (prf == null) s.importPasskey(vault, rpId, userName, userHandle, credentialId, privateKeyPkcs8, displayName, title)
+            else s.importPasskeyWithPrf(vault, item.value, prf.withUv, prf.withoutUv)
         }
         is Incoming.Code -> if (login != null) {
             check(s.addMissingOtp(vault, login.id, login.label, login.detail, item.uri))

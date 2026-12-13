@@ -6,6 +6,8 @@
 //! Ryan Vogel): the flags, the zero sign counter, a fixed AAGUID, 16-byte
 //! random credential ids and PKCS#8 storage follow it.
 
+pub mod prf;
+
 use data_encoding::BASE64URL_NOPAD;
 use p256::ecdsa::signature::Signer;
 use p256::ecdsa::{DerSignature, SigningKey};

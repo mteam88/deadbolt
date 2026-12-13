@@ -207,7 +207,21 @@ handles proximity and transport; whether it offers Deadbolt depends on the
 system sending the request to Credential Manager. Enabling the provider does
 not move existing passkeys from other managers.
 
-The provider does not implement enterprise attestation, PRF, large blobs or
+**Imported passkeys with encryption:** Android accepts CXF 1.0 `hmacCredentials`
+with `hmac-sha256` and both 32-byte keys. A private PKCS#8 attribute stores the
+pair in the same protected field as the signing key. This keeps the credential
+atomic and lets existing signing clients ignore the attribute. Re-encoding
+PKCS#8 outside Deadbolt can strip attributes; a signing-only export is not a
+backup of this state.
+
+For assertions, the Android provider handles WebAuthn `prf.eval` and
+`prf.evalByCredential` (one or two inputs) when forwarded by the caller. It
+uses the verified key only, never synthesizes missing keys, and returns no PRF
+results for ordinary passkeys. New registrations report `prf.enabled: false`.
+This does not add PRF evaluation to desktop or guarantee that a particular
+browser or nearby-device transport forwards the extension.
+
+The provider does not implement enterprise attestation, large blobs or
 password entries. See [Android testing](../android/README.md#passkey-tests).
 
 ## AutoFill

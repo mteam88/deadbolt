@@ -12,13 +12,24 @@ import java.util.Base64
 /** Ephemeral inputs from an explicit import. No data classes: never stringify key material. */
 internal sealed class Incoming(val service: String, val account: String) {
     class Code(issuer: String, username: String, val uri: String) : Incoming(issuer, username)
-    class Passkey(val value: MobileImportPasskey) : Incoming(value.rpId, value.userName)
-    fun clear() { if (this is Passkey) value.privateKeyPkcs8.fill(0) }
+    class Passkey(val value: MobileImportPasskey, val prf: PrfKeys?) : Incoming(value.rpId, value.userName)
+    fun clear() {
+        if (this is Passkey) {
+            value.privateKeyPkcs8.fill(0)
+            prf?.clear()
+        }
+    }
+}
+
+internal class PrfKeys(val withUv: ByteArray, val withoutUv: ByteArray) {
+    fun clear() { withUv.fill(0); withoutUv.fill(0) }
 }
 
 // Only fixed labels and totals reach the UI. Parser exceptions can contain input values.
 internal enum class Rejection(val label: String) {
-    PRF("Passkey encryption (PRF/HMAC)"), BLOB("Passkey with attached data"),
+    PRF("Unrecognized PRF format"), PRF_ALGORITHM("Unsupported PRF algorithm"),
+    PRF_UV("Invalid verified PRF key"), PRF_NON_UV("Invalid secondary PRF key"),
+    BLOB("Passkey with attached data"),
     PAYMENT("Payment confirmation"), EXTENSION("Unrecognized passkey extension"),
     RP("Invalid site ID"), USER("Missing or invalid account name"), DISPLAY("Invalid display name"),
     HANDLE("Invalid user handle"), ID("Invalid credential ID"), KEY("Invalid signing key encoding"),
@@ -156,8 +167,8 @@ private fun JSONObject.binary(name: String, max: Int): ByteArray {
     return bytes
 }
 
-private fun JSONObject.checkExtensions() {
-    if (isNull("fido2Extensions")) return
+private fun JSONObject.checkExtensions(): JSONObject? {
+    if (isNull("fido2Extensions")) return null
     val ext = optJSONObject("fido2Extensions") ?: throw Rejected(Rejection.EXTENSION)
     for (name in ext.keys()) {
         if (ext.isNull(name)) continue
@@ -165,11 +176,27 @@ private fun JSONObject.checkExtensions() {
         // credential with actual encryption, payment or blob data to signing-only.
         when (name) {
             "payments" -> if (ext.opt(name) != false) throw Rejected(Rejection.PAYMENT)
-            "hmacCredentials", "hmacSecret", "prf", "hmac-secret" -> throw Rejected(Rejection.PRF)
+            "hmacCredentials" -> if (ext.optJSONObject(name) == null) throw Rejected(Rejection.PRF)
+            "hmacSecret", "prf", "hmac-secret" -> throw Rejected(Rejection.PRF)
             "credBlob", "largeBlob" -> throw Rejected(Rejection.BLOB)
             else -> throw Rejected(Rejection.EXTENSION)
         }
     }
+    return ext.optJSONObject("hmacCredentials")
+}
+
+private fun JSONObject.prfKeys(): PrfKeys {
+    if (keys().asSequence().any { it !in setOf("algorithm", "credWithUV", "credWithoutUV") })
+        throw Rejected(Rejection.PRF)
+    if (opt("algorithm") != "hmac-sha256") throw Rejected(Rejection.PRF_ALGORITHM)
+    fun read(name: String, reason: Rejection) = checked(reason) {
+        val bytes = binary(name, 32)
+        if (bytes.size != 32) { bytes.fill(0); throw IllegalArgumentException() }
+        bytes
+    }
+    val verified = read("credWithUV", Rejection.PRF_UV)
+    return try { PrfKeys(verified, read("credWithoutUV", Rejection.PRF_NON_UV)) }
+    catch (e: Exception) { verified.fill(0); throw e }
 }
 
 private fun JSONObject.optionalLabel(name: String): String? {
@@ -178,7 +205,7 @@ private fun JSONObject.optionalLabel(name: String): String? {
 }
 
 private fun JSONObject.passkey(): Incoming.Passkey {
-    checkExtensions()
+    val hmac = checkExtensions()
     val rp = checked(Rejection.RP) { validRp(opt("rpId") as? String ?: throw IllegalArgumentException()) }
     val display = checked(Rejection.DISPLAY) { optionalLabel("userDisplayName") }
     val username = checked(Rejection.USER) {
@@ -191,5 +218,7 @@ private fun JSONObject.passkey(): Incoming.Passkey {
     val id = checked(Rejection.ID) { binary("credentialId", 1023) }
     if (isNull("key")) throw Rejected(Rejection.MISSING_KEY)
     val key = checked(Rejection.KEY) { binary("key", 4096) }
-    return Incoming.Passkey(MobileImportPasskey(rp, username, handle, id, key, display, rp))
+    return try {
+        Incoming.Passkey(MobileImportPasskey(rp, username, handle, id, key, display, rp), hmac?.prfKeys())
+    } catch (e: Exception) { key.fill(0); throw e }
 }

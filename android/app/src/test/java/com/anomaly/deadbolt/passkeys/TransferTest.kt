@@ -89,7 +89,7 @@ class TransferTest {
         assertEquals(25, result.offered)
         assertEquals(25, result.unsupported)
         assertTrue(result.entries.isEmpty())
-        assertEquals("Passkey encryption (PRF/HMAC): 25", result.explanation)
+        assertEquals("Unsupported PRF algorithm: 25", result.explanation)
     }
 
     @Test fun activeAndUnknownExtensionsAreNotLost() {
@@ -121,5 +121,29 @@ class TransferTest {
             Rejection.KEY to 1, Rejection.MISSING_KEY to 1, Rejection.DISPLAY to 1), result.reasons)
         assertTrue(result.entries.isEmpty())
         assertFalse(result.explanation.contains("bad!"))
+    }
+
+    @Test fun prfNeedsBothCompleteInputsAndNeverLosesOtherExtensions() {
+        val good = """{"hmacCredentials":{"algorithm":"hmac-sha256","credWithUV":"${ByteArray(32){1}.b64()}","credWithoutUV":"${ByteArray(32){2}.b64()}"}}"""
+        val transfer = read(extended(good), extended(good.replace("hmac-sha256", "unknown")),
+            extended(good.replace(ByteArray(32){1}.b64(), "AQ")), extended(good.replace(ByteArray(32){2}.b64(), "Ag")),
+            extended(good.dropLast(1) + """, "payments":true}"""), extended(good.dropLast(1) + """, "largeBlob":{}}"""))
+        assertEquals(mapOf(Rejection.PRF_ALGORITHM to 1, Rejection.PRF_UV to 1, Rejection.PRF_NON_UV to 1,
+            Rejection.PAYMENT to 1, Rejection.BLOB to 1), transfer.reasons)
+        val entry = transfer.entries.single() as Incoming.Passkey
+        val prf = requireNotNull(entry.prf)
+        assertArrayEquals(ByteArray(32){1}, prf.withUv)
+        assertArrayEquals(ByteArray(32){2}, prf.withoutUv)
+        transfer.discard()
+        assertTrue((prf.withUv + prf.withoutUv + entry.value.privateKeyPkcs8).all { it == 0.toByte() })
+    }
+
+    @Test fun mixedTransferKeepsAllNineteenPrfsAndSixPlainPasskeys() {
+        val good = extended("""{"hmacCredentials":{"algorithm":"hmac-sha256","credWithUV":"${ByteArray(32){1}.b64()}","credWithoutUV":"${ByteArray(32){2}.b64()}"},"payments":false}""")
+        val transfer = read(*Array(25) { i -> (if (i < 19) good else base).replace("\"Ag\"", "\"${byteArrayOf(i.toByte()).b64()}\"") })
+        assertEquals(25, transfer.entries.size)
+        assertEquals(19, transfer.entries.filterIsInstance<Incoming.Passkey>().count { it.prf != null })
+        assertTrue(choices(transfer.entries, emptyList(), emptyList()).all { it.skip == null })
+        transfer.discard()
     }
 }

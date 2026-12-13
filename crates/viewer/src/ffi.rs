@@ -72,6 +72,13 @@ pub struct OutboxPasskeyRequest {
     pub exclude_credentials: Vec<Vec<u8>>,
 }
 
+/// The assertion and its WebAuthn PRF output come from the same checked record.
+#[derive(uniffi::Record)]
+pub struct ViewerPrfAssertion {
+    pub assertion: ViewerPasskeyAssertion,
+    pub results: Vec<Vec<u8>>,
+}
+
 /// One pack generation, open in the extension.
 #[derive(uniffi::Object)]
 pub struct ViewerHandle {
@@ -146,9 +153,29 @@ impl ViewerHandle {
         verified: bool,
         now_ms: u64,
     ) -> Result<ViewerPasskeyAssertion> {
-        let assertion = self
-            .viewer
-            .sign_passkey(&item_id, &rp_id, &client_data_hash, verified)?;
+        self.sign_passkey_with_prf(
+            item_id,
+            rp_id,
+            client_data_hash,
+            verified,
+            now_ms,
+            Vec::new(),
+        )
+        .map(|v| v.assertion)
+    }
+
+    pub fn sign_passkey_with_prf(
+        &self,
+        item_id: String,
+        rp_id: String,
+        client_data_hash: Vec<u8>,
+        verified: bool,
+        now_ms: u64,
+        inputs: Vec<Vec<u8>>,
+    ) -> Result<ViewerPrfAssertion> {
+        let (assertion, results) =
+            self.viewer
+                .sign_with_prf(&item_id, &rp_id, &client_data_hash, verified, &inputs)?;
         if now_ms < (1 << 48) {
             drop(self.queue(
                 &OutboxMutation::TouchUsed {
@@ -158,7 +185,7 @@ impl ViewerHandle {
                 now_ms,
             ));
         }
-        Ok(assertion)
+        Ok(ViewerPrfAssertion { assertion, results })
     }
 
     /// Generates a fresh P-256 passkey and `none` attestation inside Rust

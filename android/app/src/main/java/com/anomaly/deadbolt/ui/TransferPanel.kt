@@ -195,7 +195,7 @@ private fun ReviewRows(review: Review, onCancel: () -> Unit, confirm: (List<Choi
                     if (row.entry.account.isNotBlank()) Text(row.entry.account, color = TextMuted, fontSize = 13.sp)
                     Text(row.skip ?: when {
                         row.login != null -> "Add to ${row.login.label} · ${row.login.detail.orEmpty()}"
-                        row.entry is Incoming.Passkey -> "New passkey"
+                        row.entry is Incoming.Passkey -> if (row.entry.prf == null) "New passkey" else "New passkey with encryption"
                         else -> "New code-only login"
                     }, color = if (row.skip != null) Warn else TextMuted, fontSize = 13.sp)
                 }

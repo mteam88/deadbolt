@@ -580,6 +580,33 @@ impl PasskeySave {
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl MobileSession {
+    /// A single atomic CXF import; never commit just the signing key on failure.
+    pub fn import_passkey_with_prf(
+        &self,
+        vault: Option<String>,
+        input: crate::MobileImportPasskey,
+        with_uv: Vec<u8>,
+        without_uv: Vec<u8>,
+    ) -> Result<String> {
+        let key = Zeroizing::new(input.private_key_pkcs8);
+        let uv = Zeroizing::new(with_uv);
+        let non_uv = Zeroizing::new(without_uv);
+        let mut packed =
+            webauthn::prf::attach(&key, &uv, &non_uv).map_err(|_| MobileError::InvalidInput {
+                message: "invalid passkey or PRF data".into(),
+            })?;
+        self.import_passkey(
+            vault,
+            input.rp_id,
+            input.user_name,
+            input.user_handle,
+            input.credential_id,
+            std::mem::take(&mut *packed),
+            input.display_name,
+            input.title,
+        )
+    }
+
     /// Imports raw WebAuthn identifiers and a DER PKCS#8 P-256 key. Returns the new item ID.
     #[expect(
         clippy::too_many_arguments,
