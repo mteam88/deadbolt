@@ -126,7 +126,7 @@ fun SettingsScreen(
                 Label("Data")
                 Spacer(Modifier.height(10.dp))
                 SecondaryButton(
-                    text = "Import passwords…",
+                    text = "Import passwords, codes & passkeys…",
                     icon = Icons.Rounded.FileUpload,
                     enabled = state.selectedVault != null,
                     modifier = Modifier.fillMaxWidth(),
@@ -180,7 +180,7 @@ fun SettingsScreen(
     }
 
     leave?.let { LeaveDialog(it, controller) }
-    if (importing) ImportScreen(state = state, controller = controller, onDismiss = { importing = false })
+    if (importing) ImportScreen(activity = activity, state = state, controller = controller, onDismiss = { importing = false })
 }
 
 /** Sync: the last run's outcome, its problems, and each device it tried. */

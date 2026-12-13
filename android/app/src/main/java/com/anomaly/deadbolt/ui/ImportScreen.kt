@@ -60,7 +60,7 @@ import java.io.ByteArrayOutputStream
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ImportScreen(state: VaultUiState, controller: VaultController, onDismiss: () -> Unit) {
+fun ImportScreen(activity: android.app.Activity, state: VaultUiState, controller: VaultController, onDismiss: () -> Unit) {
     val import = state.importState
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -94,7 +94,7 @@ fun ImportScreen(state: VaultUiState, controller: VaultController, onDismiss: ()
                 .padding(start = 20.dp, end = 20.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Text("Import passwords", color = TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+            Text("Import to Deadbolt", color = TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
             val preview = import.preview
             val progress = import.progress
             val result = import.result
@@ -132,14 +132,17 @@ fun ImportScreen(state: VaultUiState, controller: VaultController, onDismiss: ()
                     }
                 }
                 else -> {
-                    Text(
-                        "Import from 1Password (.1pux or CSV), Bitwarden (JSON with passkeys or CSV), " +
-                            "Apple Passwords, Chrome, or Firefox.",
-                        color = TextMuted,
-                        fontSize = 14.sp,
-                    )
-                    problem?.let { Text(it, color = Danger, fontSize = 12.sp) }
-                    PrimaryButton(text = "Choose file", loading = reading || state.busy) { picker.launch(arrayOf("*/*")) }
+                    if (reading) Text("Reading file…", color = TextMuted)
+                    else TransferPanel(activity, state, controller) {
+                        Text(
+                            "Import from 1Password (.1pux or CSV), Bitwarden (JSON with passkeys or CSV), " +
+                                "Apple Passwords, Chrome, or Firefox.",
+                            color = TextMuted,
+                            fontSize = 14.sp,
+                        )
+                        problem?.let { Text(it, color = Danger, fontSize = 12.sp) }
+                        PrimaryButton(text = "Choose file", loading = reading || state.busy) { picker.launch(arrayOf("*/*")) }
+                    }
                 }
             }
         }

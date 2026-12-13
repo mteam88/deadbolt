@@ -10,6 +10,16 @@ vault's four words and their QR code; the new device types them or scans the
 QR code (Google's code scanner, or a desktop's `dbjoin1:` QR invite). Settings
 starts with the selected vault (name, Leave vault… / Delete vault…).
 
+## Importing codes and passkeys
+
+Select the destination vault, then open **Settings → Import passwords, codes & passkeys**.
+
+- **Transfer passkeys** or **Transfer verification codes** opens Android's provider picker for just that type. The source has to participate, offer that type, and approve the transfer. CSV password exports do not move passkeys. A provider may decline a custom build or omit some accounts. Keep the source available; add another passkey through a site's own settings where needed.
+- **Scan transfer QR** takes Google Authenticator v1 transfer pages from another device in any order. Scan every page of one transfer before reviewing. This is not the camera flow for a nearby-device passkey sign-in. No screenshots, saved images, clipboard, file import or URL handlers are used for these QR codes. Closing the sheet abandons a partial scan.
+- Review each row. Only a unique matching login title and account can receive a code automatically on confirmation. Use **Choose** to pick a different login or keep a separate code-only entry. Existing codes are never replaced by this flow; the mobile core rechecks the target under the session lock. Keep an eye on unsupported entries, including counter-based codes, and on any failed imports. Existing passkeys are matched by RP and credential ID. Only P-256 passkeys without additional FIDO extension data are supported.
+
+The system transfer uses AndroidX Provider Events and FIDO CXF 1.0. `TransferRoundTripTest` exercises synthetic QR and provider fixtures with a disposable vault, including independent verification of a signature from the imported key. The test does not imply a given provider supports export.
+
 ## Layout
 
 - `app/src/main/java/uniffi/deadbolt_mobile/` — generated UniFFI Kotlin bindings (do not edit; regenerate).

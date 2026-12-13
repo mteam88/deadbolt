@@ -1,6 +1,7 @@
 import java.util.Properties
 
 plugins {
+    id("com.google.protobuf") version "0.9.5"
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
@@ -89,11 +90,15 @@ android {
 }
 
 dependencies {
+    implementation("com.google.protobuf:protobuf-javalite:4.33.5")
+    implementation("com.google.guava:guava:33.5.0-android")
     // @aar is critical: it packages libjnidispatch.so for arm64-v8a in the APK.
     implementation("net.java.dev.jna:jna:5.19.1@aar")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
     implementation("androidx.credentials:credentials:1.6.0")
+    implementation("androidx.credentials.providerevents:providerevents:1.0.0-beta01")
+    implementation("androidx.credentials.providerevents:providerevents-play-services:1.0.0-beta01")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.appcompat:appcompat:1.7.0")
@@ -120,4 +125,13 @@ dependencies {
     androidTestImplementation("com.upokecenter:cbor:4.5.6")
     testImplementation("org.json:json:20240303")
     testImplementation("junit:junit:4.13.2")
+}
+
+protobuf {
+    protoc { artifact = "com.google.protobuf:protoc:4.33.5" }
+    generateProtoTasks {
+        all().configureEach {
+            builtins { create("java") { option("lite") } }
+        }
+    }
 }

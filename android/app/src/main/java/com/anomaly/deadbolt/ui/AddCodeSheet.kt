@@ -159,7 +159,7 @@ fun AddCodeSheet(
 }
 
 @Composable
-private fun LoginChoice(item: MobileItemSummary, onClick: () -> Unit) {
+internal fun LoginChoice(item: MobileItemSummary, onClick: () -> Unit) {
     Surface(
         onClick = onClick,
         modifier = Modifier.fillMaxWidth(),

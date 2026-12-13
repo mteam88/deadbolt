@@ -158,6 +158,51 @@ impl MobileSession {
         detail_of(&s, Some(&vhex), &created.id, false)
     }
 
+    /// Attach an imported code only if the reviewed login is still the same
+    /// and has no code. Check and write under the same lock as incoming sync.
+    pub fn add_missing_otp(
+        &self,
+        vault: String,
+        item_id: String,
+        label: String,
+        account: Option<String>,
+        uri: String,
+    ) -> Result<bool> {
+        let mut s = self.lock_inner()?;
+        let item = detail_of(&s, Some(&vault), &item_id, false)?;
+        if item.id != item_id
+            || item.vault_id != vault
+            || item.kind != "login"
+            || item.label != label
+            || item.detail != account
+            || item
+                .fields
+                .iter()
+                .any(|f| f.name == "otp" || f.kind == "otp")
+        {
+            return Ok(false);
+        }
+        let field = FieldInput {
+            name: "otp".into(),
+            value: crate::otp::mobile_parse_otp_uri(uri)?.uri,
+            kind: Some("otp".into()),
+        };
+        items::set_with(
+            &mut s.engine,
+            Some(&vault),
+            &[item_id],
+            vec![field],
+            None,
+            &[],
+            None,
+            &[],
+            &[],
+        )
+        .map_err(MobileError::from_anyhow)?;
+        self.state.push_changes();
+        Ok(true)
+    }
+
     #[expect(
         clippy::too_many_arguments,
         reason = "atomic item update mirrors Engine::set_with"

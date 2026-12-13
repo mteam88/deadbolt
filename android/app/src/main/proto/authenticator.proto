@@ -1,0 +1,21 @@
+syntax = "proto3";
+package com.anomaly.deadbolt.transfer;
+option java_outer_classname = "Authenticator";
+
+// Google Authenticator's Transfer accounts QR, version 1. Unknown enum
+// values are kept as integers so the preview can explicitly skip them.
+message Page {
+  message Account {
+    bytes key = 1;
+    string label = 2;
+    string issuer = 3;
+    int32 algorithm = 4;
+    int32 digits = 5;
+    int32 type = 6;
+  }
+  repeated Account accounts = 1;
+  int32 version = 2;
+  int32 count = 3;
+  int32 index = 4;
+  int32 batch = 5;
+}
