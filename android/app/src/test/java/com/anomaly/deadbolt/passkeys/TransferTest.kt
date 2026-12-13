@@ -70,4 +70,56 @@ class TransferTest {
         assertTrue(material.all { it == 0.toByte() })
         assertThrows(IllegalArgumentException::class.java) { providerTransfer("source", json.replace("major\":1", "major\":2"), "passkey") }
     }
+
+    private val base = """{"type":"passkey","rpId":"example.org","username":"alice","userHandle":"AQ","credentialId":"Ag","key":"Aw"}"""
+    private fun extended(ext: String) = base.dropLast(1) + """, "fido2Extensions":$ext}"""
+    private fun read(vararg items: String) = providerTransfer("test",
+        """{"version":{"major":1},"accounts":[{"items":[{"credentials":[${items.joinToString()}]}]}]}""", "passkey")
+
+    @Test fun defaultsAreNotActiveExtensions() {
+        val result = read(extended("null"), extended("{}"), extended("""{"payments":false,"hmacCredentials":null,"largeBlob":null}"""))
+        assertEquals(3, result.entries.size)
+        assertEquals(0, result.unsupported)
+        assertEquals(0, read("""{"type":"basic-auth"}""").offered)
+    }
+
+    @Test fun allRejectedShowsOfferedCountAndOnlyFixedReasons() {
+        val prf = extended("""{"payments":false,"hmacCredentials":{"credWithUV":"sensitive"}}""")
+        val result = read(*Array(25) { prf })
+        assertEquals(25, result.offered)
+        assertEquals(25, result.unsupported)
+        assertTrue(result.entries.isEmpty())
+        assertEquals("Passkey encryption (PRF/HMAC): 25", result.explanation)
+    }
+
+    @Test fun activeAndUnknownExtensionsAreNotLost() {
+        val result = read(base, extended("""{"payments":true}"""), extended("""{"credBlob":"AQ"}"""),
+            extended("""{"largeBlob":{}}"""), extended("""{"hmacSecret":{}}"""), extended("""{"sensitive":false}"""),
+            extended("[]"), extended("""{"payments":"false"}"""))
+        assertEquals(1, result.entries.size)
+        assertEquals(mapOf(Rejection.PAYMENT to 2, Rejection.BLOB to 2, Rejection.PRF to 1, Rejection.EXTENSION to 2), result.reasons)
+        assertFalse(result.explanation.contains("sensitive"))
+    }
+
+    @Test fun humanLabelsAndCanonicalBinaryVariantsPreserveIdentity() {
+        val standard = base.replace("username", "userName").replace("Ag", "+/8=")
+        val alt = standard.replace("+/8=", "-_8").replace("\"userName\":\"alice\"", "\"username\":null,\"userDisplayName\":\"Alice\"")
+        val result = read(standard, alt)
+        val rows = choices(result.entries, emptyList(), emptyList())
+        assertEquals("alice", rows.first().entry.account)
+        assertEquals("Alice", rows.last().entry.account)
+        assertNotNull(rows.last().skip)
+        assertArrayEquals(byteArrayOf(-5, -1), (rows.first().entry as Incoming.Passkey).value.credentialId)
+    }
+
+    @Test fun badFieldsHaveDistinctReasonsAndNoValues() {
+        val result = read(base.replace("example.org", "https://example.org"), base.replace("alice", ""),
+            base.replace("AQ", "A!"), base.replace("Ag", "Ah"), base.replace("Ag", "+_8="),
+            base.replace("Aw", "bad!"), base.replace("key\":\"Aw", "absent\":\"Aw"),
+            base.replace("\"AQ\"", "null"), base.replace("\"alice\"", "\"alice\",\"userDisplayName\":{}"))
+        assertEquals(mapOf(Rejection.RP to 1, Rejection.USER to 1, Rejection.HANDLE to 2, Rejection.ID to 2,
+            Rejection.KEY to 1, Rejection.MISSING_KEY to 1, Rejection.DISPLAY to 1), result.reasons)
+        assertTrue(result.entries.isEmpty())
+        assertFalse(result.explanation.contains("bad!"))
+    }
 }

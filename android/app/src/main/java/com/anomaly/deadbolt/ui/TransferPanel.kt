@@ -152,9 +152,17 @@ private fun ReviewRows(review: Review, onCancel: () -> Unit, confirm: (List<Choi
     var search by remember(review) { mutableStateOf("") }
     var selected by remember(review) { mutableStateOf(rows.indices.filter { rows[it].skip == null }.toSet()) }
     Text("${review.transfer.source} → ${review.name}", color = TextPrimary)
-    Text("${rows.size} found · ${rows.count { it.skip != null }} skipped · ${review.transfer.unsupported} unsupported",
+    val transfer = review.transfer
+    val skipped = rows.count { it.skip != null }
+    Text("${transfer.offered} offered · ${rows.size - skipped} ready · $skipped skipped · ${transfer.unsupported} unsupported",
         color = TextMuted, fontSize = 13.sp)
-    if (rows.isEmpty()) Text("No compatible entries were offered. Nothing was saved.", color = Warn)
+    if (transfer.unsupported > 0) Text(transfer.explanation, color = Warn, fontSize = 13.sp)
+    if (rows.isEmpty()) {
+        Text(if (transfer.offered == 0) "The source offered no entries of this type."
+            else "Deadbolt couldn't import these entries. Nothing was saved.", color = TextPrimary)
+        SecondaryButton("Back", Modifier.fillMaxWidth(), onClick = onCancel)
+        return
+    }
     editing?.let { index ->
         val entry = rows[index].entry
         fun choose(login: MobileItemSummary?) {

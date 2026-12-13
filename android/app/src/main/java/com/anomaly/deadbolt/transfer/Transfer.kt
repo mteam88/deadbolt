@@ -16,9 +16,30 @@ internal sealed class Incoming(val service: String, val account: String) {
     fun clear() { if (this is Passkey) value.privateKeyPkcs8.fill(0) }
 }
 
+// Only fixed labels and totals reach the UI. Parser exceptions can contain input values.
+internal enum class Rejection(val label: String) {
+    PRF("Passkey encryption (PRF/HMAC)"), BLOB("Passkey with attached data"),
+    PAYMENT("Payment confirmation"), EXTENSION("Unrecognized passkey extension"),
+    RP("Invalid site ID"), USER("Missing or invalid account name"), DISPLAY("Invalid display name"),
+    HANDLE("Invalid user handle"), ID("Invalid credential ID"), KEY("Invalid signing key encoding"),
+    MISSING_KEY("Missing signing key"), CODE("Unsupported verification code"), OTHER("Invalid entry"),
+}
+
+private class Rejected(val reason: Rejection) : IllegalArgumentException()
+
+private inline fun <T> checked(reason: Rejection, read: () -> T): T = try {
+    read()
+} catch (_: IllegalArgumentException) {
+    throw Rejected(reason)
+}
+
 internal class Transfer(val source: String) {
     val entries = mutableListOf<Incoming>()
-    var unsupported = 0
+    private val failures = mutableMapOf<Rejection, Int>()
+    val unsupported get() = failures.values.sum()
+    val offered get() = entries.size + unsupported
+    val reasons: Map<Rejection, Int> get() = failures
+    val explanation get() = reasons.entries.joinToString("\n") { (reason, count) -> "${reason.label}: $count" }
     fun discard() {
         entries.forEach { it.clear() }
         entries.clear()
@@ -26,8 +47,13 @@ internal class Transfer(val source: String) {
 
     // Keep unsupported records visible in the count. Never silently turn a bad
     // verification code into a note or a plain text field.
-    fun add(make: () -> Incoming) {
-        try { entries.add(make()) } catch (_: Exception) { unsupported++ }
+    fun add(fallback: Rejection, make: () -> Incoming) {
+        try {
+            entries.add(make())
+        } catch (e: Exception) {
+            val reason = (e as? Rejected)?.reason ?: fallback
+            failures[reason] = failures.getOrDefault(reason, 0) + 1
+        }
     }
 }
 
@@ -68,7 +94,7 @@ internal class AuthenticatorScan {
         pages[page.index] = page
         if (pages.size != page.count) return null
         val result = Transfer("Google Authenticator")
-        for (part in pages.values) for (entry in part.accountsList) result.add {
+        for (part in pages.values) for (entry in part.accountsList) result.add(Rejection.CODE) {
             require(entry.type == 2 && entry.key.size() in 1..512) // TOTP only; never reinterpret HOTP.
             val digits = when (entry.digits) { 1 -> 6; 2 -> 8; else -> error("digits") }
             val hash = when (entry.algorithm) { 1 -> "SHA1"; 2 -> "SHA256"; 3 -> "SHA512"; else -> error("hash") }
@@ -93,8 +119,8 @@ internal fun providerTransfer(source: String, json: String, requested: String): 
     try {
         root.each("accounts") { account -> account.each("items") { item -> item.each("credentials") { c ->
             if (c.optString("type") == requested) {
-                require(result.entries.size + result.unsupported < 5000)
-                result.add {
+                require(result.offered < 5000)
+                result.add(if (requested == "totp") Rejection.CODE else Rejection.OTHER) {
                     when (requested) {
                         "passkey" -> c.passkey()
                         else -> code(c.optString("issuer").ifBlank { item.optString("title") }, c.optString("username"),
@@ -116,17 +142,54 @@ private inline fun JSONObject.each(name: String, visit: (JSONObject) -> Unit) {
 }
 
 private fun JSONObject.binary(name: String, max: Int): ByteArray {
-    val text = getString(name)
-    require(text.length in 1..(max * 2))
-    return Base64.getUrlDecoder().decode(text).also { require(it.size in 1..max && it.b64() == text.trimEnd('=')) }
+    val text = opt(name) as? String ?: throw IllegalArgumentException()
+    require(text.length in 1..(max + 2) / 3 * 4)
+    // Accept either canonical alphabet, padded or unpadded, but never mixed alphabets
+    // or encodings with nonzero trailing bits that alias another credential ID.
+    val standard = '+' in text || '/' in text
+    val bytes = (if (standard) Base64.getDecoder() else Base64.getUrlDecoder()).decode(text)
+    val canonical = if (standard) Base64.getEncoder().withoutPadding().encodeToString(bytes) else bytes.b64()
+    if (bytes.size !in 1..max || canonical != text.trimEnd('=')) {
+        bytes.fill(0)
+        throw IllegalArgumentException()
+    }
+    return bytes
+}
+
+private fun JSONObject.checkExtensions() {
+    if (isNull("fido2Extensions")) return
+    val ext = optJSONObject("fido2Extensions") ?: throw Rejected(Rejection.EXTENSION)
+    for (name in ext.keys()) {
+        if (ext.isNull(name)) continue
+        // A false payment flag is not an extension to preserve. Never downgrade a
+        // credential with actual encryption, payment or blob data to signing-only.
+        when (name) {
+            "payments" -> if (ext.opt(name) != false) throw Rejected(Rejection.PAYMENT)
+            "hmacCredentials", "hmacSecret", "prf", "hmac-secret" -> throw Rejected(Rejection.PRF)
+            "credBlob", "largeBlob" -> throw Rejected(Rejection.BLOB)
+            else -> throw Rejected(Rejection.EXTENSION)
+        }
+    }
+}
+
+private fun JSONObject.optionalLabel(name: String): String? {
+    if (isNull(name)) return null
+    return (opt(name) as? String ?: throw IllegalArgumentException()).label().ifBlank { null }
 }
 
 private fun JSONObject.passkey(): Incoming.Passkey {
-    // PRF and linked data cannot be recreated from a bare signing key.
-    require(!has("fido2Extensions") || optJSONObject("fido2Extensions")?.length() == 0)
-    val rp = validRp(getString("rpId"))
-    val username = getString("username").label().also { require(it.isNotEmpty()) }
-    val display = optString("userDisplayName").label().ifBlank { null }
-    return Incoming.Passkey(MobileImportPasskey(rp, username, binary("userHandle", 64),
-        binary("credentialId", 1023), binary("key", 4096), display, rp))
+    checkExtensions()
+    val rp = checked(Rejection.RP) { validRp(opt("rpId") as? String ?: throw IllegalArgumentException()) }
+    val display = checked(Rejection.DISPLAY) { optionalLabel("userDisplayName") }
+    val username = checked(Rejection.USER) {
+        val name = optionalLabel("username")
+        val alias = optionalLabel("userName")
+        require(name == null || alias == null || name == alias)
+        requireNotNull(name ?: alias ?: display)
+    }
+    val handle = checked(Rejection.HANDLE) { binary("userHandle", 64) }
+    val id = checked(Rejection.ID) { binary("credentialId", 1023) }
+    if (isNull("key")) throw Rejected(Rejection.MISSING_KEY)
+    val key = checked(Rejection.KEY) { binary("key", 4096) }
+    return Incoming.Passkey(MobileImportPasskey(rp, username, handle, id, key, display, rp))
 }

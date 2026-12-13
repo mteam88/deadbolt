@@ -109,8 +109,11 @@ internal fun VaultController.commitReview(review: Review, rows: List<Choice>) {
             }
         } finally { review.transfer.discard() }
         if (session !== s) return@launchAction
-        val result = ImportResultUi(review.transfer.source, review.name, saved, 0, failed,
-            if (failed > 0) "Some entries were unsupported or changed during review. Keep the originals." else null)
+        val note = buildList {
+            if (review.transfer.unsupported > 0) add("Not imported:\n${review.transfer.explanation}")
+            if (failed > 0) add("Some selected entries couldn't be saved. Keep the originals.")
+        }.joinToString("\n").ifEmpty { null }
+        val result = ImportResultUi(review.transfer.source, review.name, saved, 0, failed, note)
         update { it.copy(importState = ImportUiState(ImportPhase.Done, result = result)) }
         if (saved > 0) {
             itemsOps.refreshNow()

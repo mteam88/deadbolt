@@ -72,9 +72,21 @@ class TransferRoundTripTest {
         assertNotNull(Review.load(s, vault, "test", transfer).rows.single().skip)
     }
 
+    @Test fun androidJsonDistinguishesInactiveDefaultsFromRequiredExtensions() {
+        fun record(ext: String) = """{"type":"passkey","rpId":"example.org","username":"alice","userHandle":"AQ","credentialId":"+/8=","key":"Aw","fido2Extensions":$ext}"""
+        val records = List(25) { record("""{"hmacCredentials":{},"payments":false}""") } +
+            record("""{"hmacCredentials":null,"payments":false}""") + record("null")
+        val json = """{"version":{"major":1},"accounts":[{"items":[{"credentials":[${records.joinToString()}]}]}]}"""
+        val transfer = providerTransfer("test", json, "passkey")
+        assertEquals(27, transfer.offered)
+        assertEquals(2, transfer.entries.size)
+        assertEquals(mapOf(Rejection.PRF to 25), transfer.reasons)
+        transfer.discard()
+    }
+
     @Test fun importedPasskeySignsWithOriginalKeyAndReimportIsSkipped() = inVault { s, vault ->
         val pair = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
-        val key = """{"type":"passkey","rpId":"example.org","username":"alice","userHandle":"AQID","credentialId":"${ByteArray(32){it.toByte()}.b64()}","key":"${pair.private.encoded.b64()}"}"""
+        val key = """{"type":"passkey","rpId":"example.org","username":"alice","userHandle":"AQID","credentialId":"${ByteArray(32){it.toByte()}.b64()}","key":"${Base64.getEncoder().encodeToString(pair.private.encoded)}","fido2Extensions":{"payments":false,"credBlob":null}}"""
         val json = """{"version":{"major":1,"minor":0},"accounts":[{"items":[{"credentials":[$key]}]}]}"""
         val transfer = providerTransfer("test", json, "passkey")
         Review.load(s, vault, "test", transfer).rows.single().write(s, vault)
