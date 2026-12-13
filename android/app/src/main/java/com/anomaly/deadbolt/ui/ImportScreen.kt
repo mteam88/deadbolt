@@ -24,6 +24,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -133,15 +134,17 @@ fun ImportScreen(activity: android.app.Activity, state: VaultUiState, controller
                 }
                 else -> {
                     if (reading) Text("Reading file…", color = TextMuted)
-                    else TransferPanel(activity, state, controller) {
-                        Text(
-                            "Import from 1Password (.1pux or CSV), Bitwarden (JSON with passkeys or CSV), " +
-                                "Apple Passwords, Chrome, or Firefox.",
-                            color = TextMuted,
-                            fontSize = 14.sp,
-                        )
-                        problem?.let { Text(it, color = Danger, fontSize = 12.sp) }
-                        PrimaryButton(text = "Choose file", loading = reading || state.busy) { picker.launch(arrayOf("*/*")) }
+                    else key(controller.session, state.selectedVaultId) {
+                        TransferPanel(activity, state, controller) {
+                            Text(
+                                "Import from 1Password (.1pux or CSV), Bitwarden (JSON with passkeys or CSV), " +
+                                    "Apple Passwords, Chrome, or Firefox.",
+                                color = TextMuted,
+                                fontSize = 14.sp,
+                            )
+                            problem?.let { Text(it, color = Danger, fontSize = 12.sp) }
+                            PrimaryButton(text = "Choose file", loading = reading || state.busy) { picker.launch(arrayOf("*/*")) }
+                        }
                     }
                 }
             }

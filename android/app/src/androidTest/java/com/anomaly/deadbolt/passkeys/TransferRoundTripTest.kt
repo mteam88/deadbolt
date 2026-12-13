@@ -43,9 +43,38 @@ class TransferRoundTripTest {
             .setKey(ByteString.copyFromUtf8("12345678901234567890")).setAlgorithm(1).setDigits(2).setType(2)
         val page = Authenticator.Page.newBuilder().setVersion(1).setCount(1).setBatch(-10).addAccounts(item).build()
         val url = "otpauth-migration://offline?data=" + URLEncoder.encode(Base64.getEncoder().encodeToString(page.toByteArray()), "UTF-8")
+        return roundTripQr(url)
+    }
+
+    private fun roundTripQr(url: String): String {
         val qr = QRCodeWriter().encode(url, BarcodeFormat.QR_CODE, 512, 512)
         val pixels = IntArray(qr.width * qr.height) { if (qr[it % qr.width, it / qr.width]) 0xff000000.toInt() else -1 }
         return QRCodeReader().decode(BinaryBitmap(HybridBinarizer(RGBLuminanceSource(qr.width, qr.height, pixels)))).text
+    }
+
+    @Test fun threeQrExportReviewsInOrderAndSavesOnlyAfterConfirmation() = inVault { s, vault ->
+        fun qr(index: Int): String {
+            val item = Authenticator.Page.Account.newBuilder().setIssuer("Example").setLabel("Example:test$index")
+                .setKey(ByteString.copyFromUtf8("12345678901234567890")).setDigits(2)
+            val page = Authenticator.Page.newBuilder().setVersion(2).setCount(3).setBatch(-42).setIndex(index)
+                .addAccounts(item).build()
+            val data = Base64.getUrlEncoder().withoutPadding().encodeToString(page.toByteArray())
+            return roundTripQr("otpauth-migration://offline/?v=2&data=$data")
+        }
+        fun items() = s.listItems(vault, emptyList(), "login", emptyList(), false, false)
+        val scan = AuthenticatorScan()
+        assertNull(scan.accept(qr(0)))
+        assertEquals("1 of 3 scanned. Scan QR 2.", scan.progress)
+        assertThrows(ScanFailure::class.java) { scan.accept(qr(0)) }
+        assertNull(scan.accept(qr(2)))
+        assertEquals("2 of 3 scanned. Scan QR 2.", scan.progress)
+        val transfer = scan.accept(qr(1))!!
+        val review = Review.load(s, vault, "test", transfer)
+        assertEquals(listOf("test0", "test1", "test2"), review.rows.map { it.entry.account })
+        assertTrue(items().isEmpty())
+        review.rows.forEach { it.write(s, vault) }
+        assertEquals(3, items().size)
+        for (item in items()) assertEquals("94287082", s.itemTotp(vault, item.id, 59000u).code)
     }
 
     @Test fun qrReviewDoesNotWriteAndCannotReplaceAnExistingCode() = inVault { s, vault ->

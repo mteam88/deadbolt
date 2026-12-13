@@ -44,7 +44,7 @@ import kotlin.coroutines.resumeWithException
 private suspend fun Activity.scanPage(): String? = suspendCancellableCoroutine { continuation ->
     val options = GmsBarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).build()
     GmsBarcodeScanning.getClient(this, options).startScan()
-        .addOnSuccessListener { continuation.resume(it.rawValue.orEmpty()) }
+        .addOnSuccessListener { continuation.resume(scanText(it.rawValue, it.rawBytes)) }
         .addOnCanceledListener { continuation.resume(null) }
         .addOnFailureListener { continuation.resumeWithException(it) }
 }
@@ -59,11 +59,12 @@ internal fun TransferPanel(
     val scope = rememberCoroutineScope()
     val scan = remember { AuthenticatorScan() }
     var review by remember { mutableStateOf<Review?>(null) }
+    var retry by remember { mutableStateOf<Transfer?>(null) }
     var progress by remember { mutableStateOf("") }
     var message by remember { mutableStateOf<String?>(null) }
     var waiting by remember { mutableStateOf(false) }
     DisposableEffect(Unit) {
-        onDispose { scan.clear(); review?.transfer?.discard() }
+        onDispose { scan.clear(); review?.transfer?.discard(); retry?.discard() }
     }
 
     fun start(type: String?) {
@@ -74,8 +75,12 @@ internal fun TransferPanel(
             var pending: Transfer? = null
             try {
                 val transfer = if (type == null) {
-                    val raw = activity.scanPage() ?: return@launch
-                    scan.accept(raw).also { progress = scan.progress } ?: return@launch
+                    retry?.also { retry = null } ?: run {
+                        val raw = activity.scanPage() ?: return@launch
+                        val result = scan.accept(raw)
+                        progress = if (result == null) scan.progress else "All QRs scanned. Preparing review…"
+                        result ?: return@launch
+                    }
                 } else {
                     val request = ImportCredentialsRequest(setOf(type), emptySet())
                     val response = ProviderEventsManager.create(activity).importCredentials(activity, request)
@@ -87,6 +92,7 @@ internal fun TransferPanel(
                 pending = transfer
                 val ready = withContext(Dispatchers.IO) { Review.load(session, vault.id, vault.name, transfer) }
                 if (controller.session !== session || controller.current.selectedVaultId != vault.id) return@launch
+                progress = ""
                 review = ready
                 pending = null
             } catch (e: CancellationException) { throw e }
@@ -101,11 +107,20 @@ internal fun TransferPanel(
                 message = "The source didn't recognize this Deadbolt build. Keep the source enabled."
             } catch (_: ImportCredentialsInvalidJsonException) {
                 message = "The source returned an invalid transfer. No changes made."
+            } catch (e: ScanFailure) {
+                message = e.explanation
             } catch (_: ApiException) {
                 message = "The QR scanner isn't available. Check Google Play services."
             } catch (_: Exception) {
                 message = when (type) {
-                    null -> "Use a new QR from the same Google Authenticator transfer."
+                    null -> if (pending == null) {
+                        "Couldn't read this QR. Scan it again."
+                    } else {
+                        retry = pending
+                        pending = null
+                        progress = "All QRs scanned."
+                        "Couldn't load the vault for review. Nothing was saved."
+                    }
                     CREDENTIAL_TYPE_PUBLIC_KEY -> "Android couldn't transfer passkeys. Keep your existing provider enabled."
                     else -> "Android couldn't transfer codes. Try the Google Authenticator QR option."
                 }
@@ -135,10 +150,21 @@ internal fun TransferPanel(
         Text("On a second device, choose Transfer accounts → Export accounts. Scan each QR here, then review before saving.",
             color = TextMuted, fontSize = 13.sp)
     } else Text(progress, color = TextPrimary)
-    SecondaryButton(if (progress.isEmpty()) "Scan transfer QR" else "Scan next QR", Modifier.fillMaxWidth(), enabled) { start(null) }
+    val action = when {
+        retry != null -> "Retry review"
+        progress.isEmpty() -> "Scan transfer QR"
+        else -> "Scan next QR"
+    }
+    SecondaryButton(action, Modifier.fillMaxWidth(), enabled) { start(null) }
     message?.let { Text(it, color = Warn, fontSize = 13.sp) }
     if (progress.isNotEmpty()) {
-        SecondaryButton("Start over", Modifier.fillMaxWidth(), enabled) { scan.clear(); progress = ""; message = null }
+        SecondaryButton("Start over", Modifier.fillMaxWidth(), enabled) {
+            scan.clear()
+            retry?.discard()
+            retry = null
+            progress = ""
+            message = null
+        }
     } else if (!waiting) {
         Label("From a file")
         filePicker()

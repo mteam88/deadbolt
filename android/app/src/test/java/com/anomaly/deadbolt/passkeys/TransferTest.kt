@@ -44,6 +44,46 @@ class TransferTest {
         assertEquals("", scan.progress)
     }
 
+    @Test fun scannerFallbackAndPageErrorsPreserveProgress() {
+        val scan = AuthenticatorScan()
+        val bytes = page(0, 10).toByteArray()
+        assertNull(scan.accept(scanText(null, bytes)))
+        assertTrue(bytes.all { it == 0.toByte() })
+        fun failure(text: String) = assertThrows(ScanFailure::class.java) { scan.accept(text) }.explanation
+        assertTrue(failure(page(0, 10)).contains("already scanned"))
+        assertTrue(failure(page(1, 11)).contains("Different transfer"))
+        assertTrue(failure(page(2, 10)).contains("numbering"))
+        assertTrue(failure(scanText(null, null)).contains("no text"))
+        assertTrue(failure("otpauth-migration://offline?data=%not-a-field").contains("decode"))
+        assertTrue(failure("otpauth-migration://offline?data=/w==").contains("unrecognized"))
+        assertEquals("1 of 2 scanned. Scan QR 2.", scan.progress)
+        assertEquals(2, scan.accept(page(1, 10))!!.offered)
+    }
+
+    @Test fun acceptsStandaloneAndWrappedDataButNotAmbiguousUrls() {
+        val page = Authenticator.Page.newBuilder().addAccounts(Authenticator.Page.Account.newBuilder()
+            .setType(1).setLabel("~~~???")).build()
+        val encoded = java.util.Base64.getEncoder().encodeToString(page.toByteArray())
+        val uri = "otpauth-migration://offline?data=$encoded"
+        val scan = AuthenticatorScan()
+        for (bad in listOf(uri + "&data=$encoded", uri + "#again", uri.replace("offline", "offline.example"),
+            uri.replace("offline", "name@offline"), uri.replace("offline", "offline/extra"), uri.replace("data=", "metadata="))) {
+            assertThrows(ScanFailure::class.java) { scan.accept(bad) }
+        }
+        assertEquals(1, scan.accept(uri)!!.offered)
+        val wrapped = encoded.chunked(6).joinToString("%0D%0A")
+        assertEquals(1, scan.accept("OTPAUTH-MIGRATION://OFFLINE/?v=1&data=$wrapped&other=1")!!.offered)
+    }
+
+    @Test fun neverTreatCounterOrUnknownEnumsAsDefaultTotp() {
+        val page = Authenticator.Page.newBuilder().setCount(1).setVersion(2)
+        val a = Authenticator.Page.Account.newBuilder().setKey(com.google.protobuf.ByteString.copyFromUtf8("fixture"))
+        page.addAccounts(a.setCounter(1)).addAccounts(a.clearCounter().setType(1)).addAccounts(a.setType(5))
+            .addAccounts(a.setType(2).setAlgorithm(5)).addAccounts(a.clearAlgorithm().setDigits(7))
+        val qr = "otpauth-migration://offline?data=" + java.util.Base64.getEncoder().encodeToString(page.build().toByteArray())
+        assertEquals(5, AuthenticatorScan().accept(qr)!!.unsupported)
+    }
+
     @Test fun wrongQrAndCorruptInputFailClosed() {
         val scan = AuthenticatorScan()
         for (bad in listOf("FIDO:/123", "dbjoin1:example", "otpauth://totp/", "otpauth-migration://offline?data=%",

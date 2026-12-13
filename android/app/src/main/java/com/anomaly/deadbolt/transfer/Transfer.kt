@@ -98,32 +98,78 @@ private fun code(issuer: String, user: String, key: String, algorithm: String, d
     return Incoming.Code(service, account, mobileParseOtpUri(uri).uri)
 }
 
+// Never show a decoder exception: it can contain part of the original QR.
+internal class ScanFailure(val explanation: String) : IllegalArgumentException()
+
+internal fun scanText(text: String?, bytes: ByteArray?): String = try {
+    text?.takeIf { it.isNotBlank() } ?: bytes?.takeIf { it.size in 1..4096 && it.all { b -> b >= 0 } }
+        ?.toString(Charsets.US_ASCII).orEmpty()
+} finally {
+    bytes?.fill(0)
+}
+
+private fun readPage(scan: String): Authenticator.Page {
+    if (scan.isBlank()) throw ScanFailure("The scanner returned no text. Center one QR and scan again.")
+    if (scan.length > 4096) throw ScanFailure("This QR is too large. Export fewer accounts at once.")
+    val uri = scan.trim()
+    val origin = uri.substringBefore('?').removeSuffix("/")
+    if (!origin.equals("otpauth-migration://offline", ignoreCase = true) || '#' in uri)
+        throw ScanFailure("Not a Google Authenticator export. Choose Transfer accounts → Export accounts.")
+    val field = uri.substringAfter('?', "").split('&').singleOrNull { it.substringBefore('=') == "data" }
+    val data = field?.substringAfter('=', "")
+    if (data.isNullOrEmpty()) throw ScanFailure("Expected one data field in the export QR.")
+    val bytes = try {
+        // This is a URI query, not form data: literal '+' is a Base64 character.
+        val text = java.net.URLDecoder.decode(data.replace("+", "%2B"), "UTF-8")
+            .replace("\r", "").replace("\n", "")
+        val decoder = if ('-' in text || '_' in text) Base64.getUrlDecoder() else Base64.getDecoder()
+        decoder.decode(text)
+    } catch (_: IllegalArgumentException) {
+        throw ScanFailure("Couldn't decode the export QR's text. Scan this QR again.")
+    }
+    val page = try {
+        Authenticator.Page.parseFrom(bytes)
+    } catch (_: com.google.protobuf.InvalidProtocolBufferException) {
+        throw ScanFailure("Incomplete or unrecognized Authenticator data. Scan this QR again.")
+    } finally { bytes.fill(0) }
+    if (page.accountsCount !in 1..50) throw ScanFailure("Expected 1–50 accounts per QR. Found ${page.accountsCount}.")
+    // Some standalone exports omit the batch fields altogether. Never treat a
+    // page with a batch identifier or a later index as a complete transfer.
+    if (page.count == 0 && page.index == 0 && page.batch == 0) return page.toBuilder().setCount(1).build()
+    if (page.count !in 1..100 || page.index !in 0 until page.count)
+        throw ScanFailure("Invalid QR numbering (index ${page.index}, total ${page.count}).")
+    return page
+}
+
 /** Only accept pages presented in the in-app scanner. Never register an
  * otpauth-migration intent handler or persist a partial transfer. */
 internal class AuthenticatorScan {
     private val pages = sortedMapOf<Int, Authenticator.Page>()
-    val progress: String get() = if (pages.isEmpty()) "" else
-        "${pages.size} of ${pages.getValue(pages.firstKey()).count} QR codes scanned. Scan the next one."
+    val progress: String get() {
+        val total = pages.values.firstOrNull()?.count ?: return ""
+        val next = (0 until total).first { it !in pages }
+        return "${pages.size} of $total scanned. Scan QR ${next + 1}."
+    }
 
     fun clear() = pages.clear()
 
     fun accept(scan: String): Transfer? {
-        val prefix = "otpauth-migration://offline?data="
-        require(scan.length <= 4096 && scan.startsWith(prefix))
-        val data = scan.removePrefix(prefix).replace("+", "%2B")
-        val bytes = Base64.getDecoder().decode(java.net.URLDecoder.decode(data, "UTF-8"))
-        val page = try { Authenticator.Page.parseFrom(bytes) } finally { bytes.fill(0) }
-        require(page.version == 1 && page.count in 1..100 && page.index in 0 until page.count)
-        require(page.accountsCount in 1..50)
-        pages.values.firstOrNull()?.let { require(it.batch == page.batch && it.count == page.count) }
-        require(page.index !in pages)
+        val page = readPage(scan)
+        // The envelope version is metadata, not an OTP algorithm. Require it
+        // to agree across pages and validate each account's actual fields below.
+        pages.values.firstOrNull()?.let {
+            if (it.batch != page.batch || it.count != page.count || it.version != page.version)
+                throw ScanFailure("Different transfer. Return to the original export or tap Start over.")
+        }
+        if (page.index in pages) throw ScanFailure("QR ${page.index + 1} was already scanned.")
         pages[page.index] = page
         if (pages.size != page.count) return null
         val result = Transfer("Google Authenticator")
         for (part in pages.values) for (entry in part.accountsList) result.add(Rejection.CODE) {
-            require(entry.type == 2 && entry.key.size() in 1..512) // TOTP only; never reinterpret HOTP.
-            val digits = when (entry.digits) { 1 -> 6; 2 -> 8; else -> error("digits") }
-            val hash = when (entry.algorithm) { 1 -> "SHA1"; 2 -> "SHA256"; 3 -> "SHA512"; else -> error("hash") }
+            // Proto defaults denote standard TOTP. Never convert a counter-based code.
+            require((entry.type == 2 || entry.type == 0) && entry.counter == 0L && entry.key.size() in 1..512)
+            val digits = when (entry.digits) { 0, 1 -> 6; 2 -> 8; else -> error("digits") }
+            val hash = when (entry.algorithm) { 0, 1 -> "SHA1"; 2 -> "SHA256"; 3 -> "SHA512"; else -> error("hash") }
             val name = entry.label.trim()
             val issuer = entry.issuer.trim().ifBlank { name.substringBefore(':', "") }
             val user = if (name.substringBefore(':').equals(issuer, true)) name.substringAfter(':') else name
