@@ -89,15 +89,17 @@ class TransferTest {
         assertEquals(25, result.offered)
         assertEquals(25, result.unsupported)
         assertTrue(result.entries.isEmpty())
-        assertEquals("Unsupported PRF algorithm: 25", result.explanation)
+        assertEquals(mapOf(Rejection.PRF_ALGORITHM to 25, Rejection.PRF_UV to 25, Rejection.PRF_NON_UV to 25), result.reasons)
+        assertTrue(result.explanation.contains("multiple issues"))
+        assertFalse(result.explanation.contains("sensitive"))
     }
 
     @Test fun activeAndUnknownExtensionsAreNotLost() {
         val result = read(base, extended("""{"payments":true}"""), extended("""{"credBlob":"AQ"}"""),
-            extended("""{"largeBlob":{}}"""), extended("""{"hmacSecret":{}}"""), extended("""{"sensitive":false}"""),
+            extended("""{"largeBlob":{"data":"AQ","uncompressedSize":1}}"""), extended("""{"hmacSecret":{}}"""), extended("""{"sensitive":false}"""),
             extended("[]"), extended("""{"payments":"false"}"""))
         assertEquals(1, result.entries.size)
-        assertEquals(mapOf(Rejection.PAYMENT to 2, Rejection.BLOB to 2, Rejection.PRF to 1, Rejection.EXTENSION to 2), result.reasons)
+        assertEquals(mapOf(Rejection.PAYMENT to 2, Rejection.CRED_BLOB to 1, Rejection.LARGE_BLOB to 1, Rejection.PRF to 1, Rejection.EXTENSION to 2), result.reasons)
         assertFalse(result.explanation.contains("sensitive"))
     }
 
@@ -127,9 +129,9 @@ class TransferTest {
         val good = """{"hmacCredentials":{"algorithm":"hmac-sha256","credWithUV":"${ByteArray(32){1}.b64()}","credWithoutUV":"${ByteArray(32){2}.b64()}"}}"""
         val transfer = read(extended(good), extended(good.replace("hmac-sha256", "unknown")),
             extended(good.replace(ByteArray(32){1}.b64(), "AQ")), extended(good.replace(ByteArray(32){2}.b64(), "Ag")),
-            extended(good.dropLast(1) + """, "payments":true}"""), extended(good.dropLast(1) + """, "largeBlob":{}}"""))
+            extended(good.dropLast(1) + """, "payments":true}"""), extended(good.dropLast(1) + """, "largeBlob":{"data":"AQ"}}"""))
         assertEquals(mapOf(Rejection.PRF_ALGORITHM to 1, Rejection.PRF_UV to 1, Rejection.PRF_NON_UV to 1,
-            Rejection.PAYMENT to 1, Rejection.BLOB to 1), transfer.reasons)
+            Rejection.PAYMENT to 1, Rejection.LARGE_BLOB to 1), transfer.reasons)
         val entry = transfer.entries.single() as Incoming.Passkey
         val prf = requireNotNull(entry.prf)
         assertArrayEquals(ByteArray(32){1}, prf.withUv)
@@ -145,5 +147,31 @@ class TransferTest {
         assertEquals(19, transfer.entries.filterIsInstance<Incoming.Passkey>().count { it.prf != null })
         assertTrue(choices(transfer.entries, emptyList(), emptyList()).all { it.skip == null })
         transfer.discard()
+    }
+
+    @Test fun onlyUnambiguousEmptyBlobDefaultsAreIgnored() {
+        val empty = listOf("null", "\"\"", "{}", """{"data":""}""", """{"uncompressedSize":0}""",
+            """{"data":"","uncompressedSize":0}""", """{"data":null,"uncompressedSize":"0"}""")
+        val transfer = read(*empty.map { extended("""{"credBlob":"","largeBlob":$it,"payments":false}""") }.toTypedArray())
+        assertEquals(empty.size, transfer.entries.size)
+        assertEquals(0, transfer.unsupported)
+        val invalid = read(extended("""{"largeBlob":{"data":"","uncompressedSize":42}}"""),
+            extended("""{"largeBlob":{"data":"","uncompressedSize":-1}}"""), extended("""{"largeBlob":{"other":""}}"""),
+            extended("""{"largeBlob":{"data":false}}"""), extended("""{"largeBlob":{"data":"AQ","uncompressedSize":0}}"""),
+            extended("""{"credBlob":false}"""), extended("""{"credBlob":" "}"""))
+        assertEquals(7, invalid.unsupported)
+        assertEquals(mapOf(Rejection.LARGE_FORMAT to 4, Rejection.LARGE_BLOB to 1,
+            Rejection.CRED_FORMAT to 1, Rejection.CRED_BLOB to 1), invalid.reasons)
+    }
+
+    @Test fun allProblemsCountOncePerPasskeyRegardlessOfFieldOrder() {
+        val first = extended("""{"credBlob":"AQ","largeBlob":{"data":"Ag"},"payments":true,"foo":1,"bar":2}""")
+        val second = extended("""{"payments":true,"largeBlob":{"data":"Ag"},"credBlob":"AQ"}""").replace("Ag\",\"key", "!!\",\"key")
+        val result = read(first, second, base)
+        assertEquals(3, result.offered)
+        assertEquals(2, result.unsupported)
+        assertEquals(1, result.entries.size)
+        assertEquals(mapOf(Rejection.CRED_BLOB to 2, Rejection.LARGE_BLOB to 2, Rejection.PAYMENT to 2,
+            Rejection.EXTENSION to 1, Rejection.ID to 1), result.reasons)
     }
 }

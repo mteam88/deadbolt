@@ -29,28 +29,36 @@ internal class PrfKeys(val withUv: ByteArray, val withoutUv: ByteArray) {
 internal enum class Rejection(val label: String) {
     PRF("Unrecognized PRF format"), PRF_ALGORITHM("Unsupported PRF algorithm"),
     PRF_UV("Invalid verified PRF key"), PRF_NON_UV("Invalid secondary PRF key"),
-    BLOB("Passkey with attached data"),
+    CRED_BLOB("Credential data present (credBlob)"), LARGE_BLOB("Stored file present (largeBlob)"),
+    CRED_FORMAT("Invalid credBlob format"), LARGE_FORMAT("Invalid largeBlob format"),
     PAYMENT("Payment confirmation"), EXTENSION("Unrecognized passkey extension"),
     RP("Invalid site ID"), USER("Missing or invalid account name"), DISPLAY("Invalid display name"),
     HANDLE("Invalid user handle"), ID("Invalid credential ID"), KEY("Invalid signing key encoding"),
     MISSING_KEY("Missing signing key"), CODE("Unsupported verification code"), OTHER("Invalid entry"),
 }
 
-private class Rejected(val reason: Rejection) : IllegalArgumentException()
+private class Rejected(val reasons: Set<Rejection>) : IllegalArgumentException()
 
-private inline fun <T> checked(reason: Rejection, read: () -> T): T = try {
+// Collect all independent validation problems before returning the review. Never
+// attach the provider's input, field values or parser exceptions to a diagnostic.
+private inline fun <T> MutableSet<Rejection>.checkField(reason: Rejection, read: () -> T): T? = try {
     read()
 } catch (_: IllegalArgumentException) {
-    throw Rejected(reason)
+    add(reason)
+    null
 }
 
 internal class Transfer(val source: String) {
     val entries = mutableListOf<Incoming>()
     private val failures = mutableMapOf<Rejection, Int>()
-    val unsupported get() = failures.values.sum()
+    var unsupported = 0
+        private set
     val offered get() = entries.size + unsupported
     val reasons: Map<Rejection, Int> get() = failures
-    val explanation get() = reasons.entries.joinToString("\n") { (reason, count) -> "${reason.label}: $count" }
+    val explanation get() = buildList {
+        if (reasons.values.sum() > unsupported) add("Some entries have multiple issues.")
+        for ((reason, count) in reasons) add("${reason.label}: $count")
+    }.joinToString("\n")
     fun discard() {
         entries.forEach { it.clear() }
         entries.clear()
@@ -62,8 +70,10 @@ internal class Transfer(val source: String) {
         try {
             entries.add(make())
         } catch (e: Exception) {
-            val reason = (e as? Rejected)?.reason ?: fallback
-            failures[reason] = failures.getOrDefault(reason, 0) + 1
+            unsupported++
+            for (reason in (e as? Rejected)?.reasons ?: setOf(fallback)) {
+                failures[reason] = failures.getOrDefault(reason, 0) + 1
+            }
         }
     }
 }
@@ -167,36 +177,65 @@ private fun JSONObject.binary(name: String, max: Int): ByteArray {
     return bytes
 }
 
-private fun JSONObject.checkExtensions(): JSONObject? {
-    if (isNull("fido2Extensions")) return null
-    val ext = optJSONObject("fido2Extensions") ?: throw Rejected(Rejection.EXTENSION)
-    for (name in ext.keys()) {
-        if (ext.isNull(name)) continue
-        // A false payment flag is not an extension to preserve. Never downgrade a
-        // credential with actual encryption, payment or blob data to signing-only.
-        when (name) {
-            "payments" -> if (ext.opt(name) != false) throw Rejected(Rejection.PAYMENT)
-            "hmacCredentials" -> if (ext.optJSONObject(name) == null) throw Rejected(Rejection.PRF)
-            "hmacSecret", "prf", "hmac-secret" -> throw Rejected(Rejection.PRF)
-            "credBlob", "largeBlob" -> throw Rejected(Rejection.BLOB)
-            else -> throw Rejected(Rejection.EXTENSION)
+// Some providers serialize absent fields as zero-length values. Only normalize
+// an empty attachment when there are no unknown fields or nonzero size claims.
+// Don't inflate untrusted data, or assume a zero size makes actual bytes safe to drop.
+private fun largeBlobProblem(value: Any?): Rejection? {
+    if (value == "") return null
+    val blob = value as? JSONObject ?: return Rejection.LARGE_FORMAT
+    if (blob.keys().asSequence().any { it != "data" && it != "uncompressedSize" }) return Rejection.LARGE_FORMAT
+    if (!blob.isNull("data")) {
+        val data = blob.opt("data") as? String ?: return Rejection.LARGE_FORMAT
+        if (data.isNotEmpty()) return Rejection.LARGE_BLOB
+    }
+    if (!blob.isNull("uncompressedSize")) {
+        when (blob.opt("uncompressedSize")) {
+            0, 0L, "0" -> Unit
+            else -> return Rejection.LARGE_FORMAT
         }
     }
-    return ext.optJSONObject("hmacCredentials")
+    return null
 }
 
-private fun JSONObject.prfKeys(): PrfKeys {
+private fun JSONObject.extensions(issues: MutableSet<Rejection>): PrfKeys? {
+    if (isNull("fido2Extensions")) return null
+    val ext = optJSONObject("fido2Extensions")
+    if (ext == null) {
+        issues.add(Rejection.EXTENSION)
+        return null
+    }
+    for (name in ext.keys()) {
+        if (ext.isNull(name)) continue
+        when (name) {
+            "payments" -> if (ext.opt(name) != false) issues.add(Rejection.PAYMENT)
+            "hmacCredentials" -> if (ext.optJSONObject(name) == null) issues.add(Rejection.PRF)
+            "hmacSecret", "prf", "hmac-secret" -> issues.add(Rejection.PRF)
+            "credBlob" -> when (val data = ext.opt(name)) {
+                is String -> if (data.isNotEmpty()) issues.add(Rejection.CRED_BLOB)
+                else -> issues.add(Rejection.CRED_FORMAT)
+            }
+            "largeBlob" -> largeBlobProblem(ext.opt(name))?.let { issues.add(it) }
+            else -> issues.add(Rejection.EXTENSION)
+        }
+    }
+    return ext.optJSONObject("hmacCredentials")?.prfKeys(issues)
+}
+
+private fun JSONObject.prfKeys(issues: MutableSet<Rejection>): PrfKeys? {
     if (keys().asSequence().any { it !in setOf("algorithm", "credWithUV", "credWithoutUV") })
-        throw Rejected(Rejection.PRF)
-    if (opt("algorithm") != "hmac-sha256") throw Rejected(Rejection.PRF_ALGORITHM)
-    fun read(name: String, reason: Rejection) = checked(reason) {
+        issues.add(Rejection.PRF)
+    if (opt("algorithm") != "hmac-sha256") issues.add(Rejection.PRF_ALGORITHM)
+    fun read(name: String, reason: Rejection) = issues.checkField(reason) {
         val bytes = binary(name, 32)
         if (bytes.size != 32) { bytes.fill(0); throw IllegalArgumentException() }
         bytes
     }
     val verified = read("credWithUV", Rejection.PRF_UV)
-    return try { PrfKeys(verified, read("credWithoutUV", Rejection.PRF_NON_UV)) }
-    catch (e: Exception) { verified.fill(0); throw e }
+    val secondary = read("credWithoutUV", Rejection.PRF_NON_UV)
+    if (verified != null && secondary != null) return PrfKeys(verified, secondary)
+    verified?.fill(0)
+    secondary?.fill(0)
+    return null
 }
 
 private fun JSONObject.optionalLabel(name: String): String? {
@@ -205,20 +244,23 @@ private fun JSONObject.optionalLabel(name: String): String? {
 }
 
 private fun JSONObject.passkey(): Incoming.Passkey {
-    val hmac = checkExtensions()
-    val rp = checked(Rejection.RP) { validRp(opt("rpId") as? String ?: throw IllegalArgumentException()) }
-    val display = checked(Rejection.DISPLAY) { optionalLabel("userDisplayName") }
-    val username = checked(Rejection.USER) {
+    val issues = linkedSetOf<Rejection>()
+    val rp = issues.checkField(Rejection.RP) { validRp(opt("rpId") as? String ?: throw IllegalArgumentException()) }
+    val display = issues.checkField(Rejection.DISPLAY) { optionalLabel("userDisplayName") }
+    val username = issues.checkField(Rejection.USER) {
         val name = optionalLabel("username")
         val alias = optionalLabel("userName")
         require(name == null || alias == null || name == alias)
         requireNotNull(name ?: alias ?: display)
     }
-    val handle = checked(Rejection.HANDLE) { binary("userHandle", 64) }
-    val id = checked(Rejection.ID) { binary("credentialId", 1023) }
-    if (isNull("key")) throw Rejected(Rejection.MISSING_KEY)
-    val key = checked(Rejection.KEY) { binary("key", 4096) }
-    return try {
-        Incoming.Passkey(MobileImportPasskey(rp, username, handle, id, key, display, rp), hmac?.prfKeys())
-    } catch (e: Exception) { key.fill(0); throw e }
+    val handle = issues.checkField(Rejection.HANDLE) { binary("userHandle", 64) }
+    val id = issues.checkField(Rejection.ID) { binary("credentialId", 1023) }
+    val key = issues.checkField(if (isNull("key")) Rejection.MISSING_KEY else Rejection.KEY) { binary("key", 4096) }
+    val prf = extensions(issues)
+    if (issues.isNotEmpty() || rp == null || username == null || handle == null || id == null || key == null) {
+        key?.fill(0)
+        prf?.clear()
+        throw Rejected(issues)
+    }
+    return Incoming.Passkey(MobileImportPasskey(rp, username, handle, id, key, display, rp), prf)
 }

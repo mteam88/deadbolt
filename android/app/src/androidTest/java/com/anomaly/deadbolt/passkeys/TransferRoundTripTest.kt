@@ -74,13 +74,15 @@ class TransferRoundTripTest {
 
     @Test fun androidJsonDistinguishesInactiveDefaultsFromRequiredExtensions() {
         fun record(ext: String) = """{"type":"passkey","rpId":"example.org","username":"alice","userHandle":"AQ","credentialId":"+/8=","key":"Aw","fido2Extensions":$ext}"""
-        val records = List(25) { record("""{"hmacCredentials":{},"payments":false}""") } +
+        val records = List(25) { record("""{"hmacCredentials":{},"payments":false,"credBlob":"Ag","largeBlob":{"data":"AQ"}}""") } +
             record("""{"hmacCredentials":null,"payments":false}""") + record("null")
         val json = """{"version":{"major":1},"accounts":[{"items":[{"credentials":[${records.joinToString()}]}]}]}"""
         val transfer = providerTransfer("test", json, "passkey")
         assertEquals(27, transfer.offered)
         assertEquals(2, transfer.entries.size)
-        assertEquals(mapOf(Rejection.PRF_ALGORITHM to 25), transfer.reasons)
+        assertEquals(25, transfer.unsupported)
+        assertEquals(mapOf(Rejection.PRF_ALGORITHM to 25, Rejection.PRF_UV to 25, Rejection.PRF_NON_UV to 25,
+            Rejection.CRED_BLOB to 25, Rejection.LARGE_BLOB to 25), transfer.reasons)
         transfer.discard()
     }
 
@@ -161,7 +163,8 @@ class TransferRoundTripTest {
         val generator = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }
         val records = List(25) { i ->
             val key = generator.generateKeyPair().private.encoded.b64()
-            val ext = if (i < 19) """{"hmacCredentials":{"algorithm":"hmac-sha256",
+            val ext = if (i < 19) """{"credBlob":"","largeBlob":{"data":"","uncompressedSize":0},
+                "payments":false,"hmacCredentials":{"algorithm":"hmac-sha256",
                 "credWithUV":"${ByteArray(32){i.toByte()}.b64()}","credWithoutUV":"${ByteArray(32){99}.b64()}"}}""" else "null"
             """{"type":"passkey","rpId":"example.org","username":"test$i","userHandle":"AQID",
                 "credentialId":"${byteArrayOf(i.toByte()).b64()}","key":"$key","fido2Extensions":$ext}"""
