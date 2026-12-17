@@ -509,14 +509,11 @@ async fn no_awake_browser_says_to_reload_the_tab() {
     );
     assert_eq!(status.reason, Some(FillReason::ExtensionAsleepReloadTab));
 }
-/// `browser-fill` never honors `auto_approve_vaults`, never grants or reuses a
-/// 15-minute `AllowSession` lease, refuses `locked` while locked, and cancels
-/// any in-flight sign-in when Deadbolt locks.
+/// A lone login in an `auto_approve_vaults` vault signs in with no card and
+/// no Touch ID; with the screen locked the card and Touch ID come back.
 #[tokio::test]
-async fn never_auto_approves_or_leases_and_cancels_when_locked() {
+async fn auto_approve_vault_signs_in_without_card_or_touch_id() {
     let f = unlocked().await;
-    // Mark the vault auto-approved in config.toml: HTTP `ask` auto-approves it,
-    // `browser-fill` must still require Deadbolt's card + Touch ID every time.
     std::fs::create_dir_all(f.daemon.paths.config.parent().unwrap()).unwrap();
     let prior_cfg = std::fs::read_to_string(&f.daemon.paths.config).unwrap_or_default();
     std::fs::write(
@@ -524,6 +521,116 @@ async fn never_auto_approves_or_leases_and_cancels_when_locked() {
         format!("{prior_cfg}\nauto_approve_vaults = [\"personal\"]\n"),
     )
     .unwrap();
+    save_login(&f, "alex").await;
+    let calls = touch_id(&f);
+    let profile = secret(6);
+    {
+        let (conv, _closed) = conversation();
+        f.daemon
+            .browser_enroll(&host(), &conv, Some(&profile))
+            .await
+            .unwrap();
+    }
+    let before_touches = calls.load(std::sync::atomic::Ordering::SeqCst);
+    let d = f.daemon.clone();
+    let sub = d
+        .watchers
+        .subscribe_browser(ProfileId::of(&profile).unwrap().0);
+    let app = d.watchers.subscribe(true);
+    let start = |purpose: &'static str| {
+        let d = d.clone();
+        tokio::spawn(async move {
+            let (conv, _closed) = conversation();
+            d.browser_fill(
+                &agent(),
+                &conv,
+                ORIGIN,
+                None,
+                None,
+                None,
+                purpose,
+                false,
+                false,
+            )
+            .await
+            .map(fill_status)
+        })
+    };
+    let ready = |request: &str, conn| {
+        d.browser_login_report(
+            Some(&profile),
+            request,
+            LoginReport::Candidates {
+                conn,
+                candidates: vec![tab(1, "doc-1", CandidateState::Ready)],
+                truncated: None,
+            },
+        )
+        .unwrap();
+    };
+    let signed_in = |request: &str| {
+        d.browser_login_report(
+            Some(&profile),
+            request,
+            LoginReport::Status {
+                state: FillState::SignedIn,
+                reason: None,
+            },
+        )
+        .unwrap();
+    };
+
+    // Unlocked screen: straight from preflight to `go`, nobody asked.
+    let fill = start("auto");
+    let BrowserLogin::Preflight { request, conn, .. } = next_login(&sub).await else {
+        panic!("expected preflight");
+    };
+    ready(&request, conn);
+    let BrowserLogin::Go { request: go, .. } = next_login(&sub).await else {
+        panic!("expected go without a card");
+    };
+    assert_eq!(go, request);
+    assert_eq!(
+        calls.load(std::sync::atomic::Ordering::SeqCst),
+        before_touches
+    );
+    signed_in(&request);
+    assert_eq!(fill.await.unwrap().unwrap().state, FillState::SignedIn);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), next_card(&app))
+            .await
+            .is_err(),
+        "no card was raised"
+    );
+
+    // Locked screen: auto-approval pauses, so the card and Touch ID return.
+    d.screen_locked
+        .store(true, std::sync::atomic::Ordering::Release);
+    let fill = start("screen locked");
+    let BrowserLogin::Preflight { request, conn, .. } = next_login(&sub).await else {
+        panic!("expected preflight");
+    };
+    ready(&request, conn);
+    let card = next_card(&app).await;
+    decide(&d, &card, AskDecision::AllowOnce).await;
+    let BrowserLogin::Go { request: go, .. } = next_login(&sub).await else {
+        panic!("expected go after the card");
+    };
+    assert_eq!(go, request);
+    assert_eq!(
+        calls.load(std::sync::atomic::Ordering::SeqCst),
+        before_touches + 1
+    );
+    signed_in(&request);
+    assert_eq!(fill.await.unwrap().unwrap().state, FillState::SignedIn);
+}
+
+/// Outside `auto_approve_vaults`, `browser-fill` never grants or reuses a
+/// 15-minute `AllowSession` lease, refuses `locked` while locked, and cancels
+/// any in-flight sign-in when Deadbolt locks.
+#[tokio::test]
+async fn never_leases_and_cancels_when_locked() {
+    let f = unlocked().await;
     save_login(&f, "alex").await;
     let calls = touch_id(&f);
     let profile = secret(5);

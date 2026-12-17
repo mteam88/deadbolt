@@ -89,9 +89,13 @@ deadbolt browser-fill-status <request-id> [--wait] [--json]
    before deciding; when 2+ logins matched, you pick which login with `↑`/`↓`
    or click) and, when Touch ID is enabled for the store, requires Touch ID
    verification.
-   - **Never auto-approved:** `auto_approve_vaults` in `config.toml` never
-     applies to `browser-fill`, because signing in hands an authenticated
-     browser session to the caller.
+   - **Auto-approve vaults:** when exactly one login matches and it sits in a
+     vault listed in `auto_approve_vaults` (`config.toml`), Deadbolt was
+     already unlocked, and the screen isn't locked, the daemon skips the card
+     and Touch ID and goes straight to `go`. The caller still gets only the
+     signed-in tab, never the password, and Activity still records the
+     sign-in. Several matching logins, a locked store, or a locked screen fall
+     back to the card.
    - **Never leased:** even if `AllowSession` is sent on the wire, no 15-minute
      lease is stored or reused; every sign-in prompts anew.
    - **Denial cooldown:** denying the card refuses with `denied` and cools

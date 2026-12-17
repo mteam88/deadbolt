@@ -33,7 +33,8 @@
 //! # (default 30).
 //! clipboard_clear_secs = 30
 //!
-//! # Vault names or ids whose items `deadbolt ask` may broker silently while
+//! # Vault names or ids whose items `deadbolt ask` may broker, and whose lone
+//! # matching login `deadbolt browser-fill` may sign in with, silently while
 //! # unlocked (still never reveals raw values; still logged in Activity).
 //! # auto_approve_vaults = ["agent"]
 //!
@@ -192,9 +193,10 @@ pub struct Config {
     /// counts, flags and durations: never a value anyone stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub telemetry: Option<bool>,
-    /// Vault names or ids whose items `deadbolt ask` may broker without
-    /// popping the confirmation card while unlocked (still never reveals raw
-    /// values; still logged in Activity). Example: `["Agent"]`.
+    /// Vault names or ids whose items `deadbolt ask` may broker, and whose
+    /// lone matching login `deadbolt browser-fill` may sign in with, without
+    /// the confirmation card while unlocked (still never reveals raw values;
+    /// still logged in Activity). Example: `["Agent"]`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub auto_approve_vaults: Vec<String>,
     /// iroh relays to use in place of n0's public ones: `https://` URLs.
@@ -353,8 +355,8 @@ impl Config {
             .clamp(CLIPBOARD_CLEAR_MIN_SECS, CLIPBOARD_CLEAR_MAX_SECS)
     }
 
-    /// Whether `deadbolt ask` may broker items in this vault without popping
-    /// the confirmation card while Deadbolt is unlocked.
+    /// Whether `deadbolt ask` and `deadbolt browser-fill` may use items in
+    /// this vault without the confirmation card while Deadbolt is unlocked.
     pub fn is_auto_approve_vault(&self, vault_id: &str, vault_name: &str) -> bool {
         self.auto_approve_vaults.iter().any(|entry| {
             let entry = entry.trim();

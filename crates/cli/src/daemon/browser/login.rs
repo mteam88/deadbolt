@@ -702,102 +702,125 @@ impl Daemon {
             Ok(target) => target,
             Err(reason) => return finish(reason),
         };
-        // The person's say: Deadbolt's card (naming the site and the login, or
-        // letting them pick when several saved logins match), then Touch ID
-        // when configured. Never leased, never auto-approved.
-        let title = format!("Sign in to {host}");
-        let (single_login, service_card, login_username, saved_host, candidates) =
-            match fits.as_slice() {
-                [one] => {
-                    let card_label = if one.title.trim().is_empty() {
-                        host.clone()
-                    } else {
-                        one.title.trim().to_owned()
-                    };
-                    let mismatched = mismatched_saved_host(&one.urls, clean_host);
-                    (
-                        Some(one.login.to_string()),
-                        card_label,
-                        one.username.as_deref(),
-                        mismatched,
-                        Vec::new(),
-                    )
-                }
-                many => (
-                    None,
-                    host.clone(),
-                    None,
-                    None,
-                    login_candidates(many, &host),
-                ),
-            };
-        let approved = self
-            .confirm_on_card_in_slot(
-                conv,
-                confirm_slot,
-                Confirm {
-                    scope: &scope,
-                    caller: &who,
-                    service: &service_card,
-                    vault: "",
-                    field: "sign-in",
-                    destination: &origin,
-                    title: &title,
-                    note: "Fills in your browser · caller gets the signed-in tab, never the password.",
-                    allow: "Sign in",
-                    purpose,
-                    username: login_username,
-                    saved_host: saved_host.as_deref(),
-                    open_tab: Some(&request),
-                    candidates,
-                },
-            )
-            .await;
-        let chosen = match approved {
-            Ok(chosen) => chosen,
-            Err(error) => {
-                if !self.with(|s| Ok(s.epoch == session_epoch)).unwrap_or(false) {
-                    return finish(FillReason::Locked);
-                }
-                return match crate::client::code(&error) {
-                    Some(ErrorCode::Denied | ErrorCode::Cancelled) => finish(FillReason::Denied),
-                    _ => {
-                        entry.set(FillState::Refused, Some(FillReason::Failed));
-                        Err(error)
-                    }
-                };
-            }
-        };
-        if !same_session() {
-            return finish_session_lost();
-        }
-        let login = match (single_login, chosen) {
-            (Some(login), _) => login,
-            (None, Some(c)) => format!("{}:{}", c.vault, c.item_id),
-            (None, None) => return finish(FillReason::Denied),
-        };
-
-        let touch_expected =
-            crate::config::Config::load(&self.paths.config).is_ok_and(|c| c.touch_id());
-        if touch_expected || self.can_verify() {
-            if !self.can_verify() {
-                return finish(FillReason::Denied);
-            }
-            let reason = format!("let {who} sign in to {host} in your browser");
-            match self
-                .verify_user(conv, Verify::Required, &reason, None)
-                .await
+        // A single matching login in an `auto_approve_vaults` vault signs in
+        // without the card or Touch ID while the store was already unlocked
+        // and the screen isn't locked. The caller still gets the signed-in
+        // tab, never the password, and Activity still records the sign-in.
+        let auto_login = match fits.as_slice() {
+            [one]
+                if confirm_slot.is_none()
+                    && !self.is_screen_locked()
+                    && crate::config::Config::load(&self.paths.config)
+                        .is_ok_and(|c| c.is_auto_approve_vault(&one.login.vault, &one.vault)) =>
             {
-                Ok(true) => {}
-                Ok(false) | Err(_) => {
+                Some(one.login.to_string())
+            }
+            _ => None,
+        };
+        let login = if let Some(login) = auto_login {
+            tracing::info!("browser sign-in auto-approved by auto_approve_vaults");
+            login
+        } else {
+            // The person's say: Deadbolt's card (naming the site and the
+            // login, or letting them pick when several saved logins match),
+            // then Touch ID when configured. Never leased.
+            let title = format!("Sign in to {host}");
+            let (single_login, service_card, login_username, saved_host, candidates) =
+                match fits.as_slice() {
+                    [one] => {
+                        let card_label = if one.title.trim().is_empty() {
+                            host.clone()
+                        } else {
+                            one.title.trim().to_owned()
+                        };
+                        let mismatched = mismatched_saved_host(&one.urls, clean_host);
+                        (
+                            Some(one.login.to_string()),
+                            card_label,
+                            one.username.as_deref(),
+                            mismatched,
+                            Vec::new(),
+                        )
+                    }
+                    many => (
+                        None,
+                        host.clone(),
+                        None,
+                        None,
+                        login_candidates(many, &host),
+                    ),
+                };
+            let approved = self
+                .confirm_on_card_in_slot(
+                    conv,
+                    confirm_slot,
+                    Confirm {
+                        scope: &scope,
+                        caller: &who,
+                        service: &service_card,
+                        vault: "",
+                        field: "sign-in",
+                        destination: &origin,
+                        title: &title,
+                        note: "Fills in your browser · caller gets the signed-in tab, never the password.",
+                        allow: "Sign in",
+                        purpose,
+                        username: login_username,
+                        saved_host: saved_host.as_deref(),
+                        open_tab: Some(&request),
+                        candidates,
+                    },
+                )
+                .await;
+            let chosen = match approved {
+                Ok(chosen) => chosen,
+                Err(error) => {
                     if !self.with(|s| Ok(s.epoch == session_epoch)).unwrap_or(false) {
                         return finish(FillReason::Locked);
                     }
-                    self.note_confirm_refused(&scope);
+                    return match crate::client::code(&error) {
+                        Some(ErrorCode::Denied | ErrorCode::Cancelled) => {
+                            finish(FillReason::Denied)
+                        }
+                        _ => {
+                            entry.set(FillState::Refused, Some(FillReason::Failed));
+                            Err(error)
+                        }
+                    };
+                }
+            };
+            if !same_session() {
+                return finish_session_lost();
+            }
+            let login = match (single_login, chosen) {
+                (Some(login), _) => login,
+                (None, Some(c)) => format!("{}:{}", c.vault, c.item_id),
+                (None, None) => return finish(FillReason::Denied),
+            };
+
+            let touch_expected =
+                crate::config::Config::load(&self.paths.config).is_ok_and(|c| c.touch_id());
+            if touch_expected || self.can_verify() {
+                if !self.can_verify() {
                     return finish(FillReason::Denied);
                 }
+                let reason = format!("let {who} sign in to {host} in your browser");
+                match self
+                    .verify_user(conv, Verify::Required, &reason, None)
+                    .await
+                {
+                    Ok(true) => {}
+                    Ok(false) | Err(_) => {
+                        if !self.with(|s| Ok(s.epoch == session_epoch)).unwrap_or(false) {
+                            return finish(FillReason::Locked);
+                        }
+                        self.note_confirm_refused(&scope);
+                        return finish(FillReason::Denied);
+                    }
+                }
             }
-        }
+            login
+        };
         if !same_session() {
             return finish_session_lost();
         }
