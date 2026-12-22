@@ -31,7 +31,8 @@ pub struct HardeningOptions {
     pub deny_debugger: bool,
     /// Windows: set for GUI processes that load GPU/COM/Win32 drivers, so
     /// `ProcessDynamicCodePolicy` and `ProcessStrictHandleCheckPolicy` are
-    /// skipped. Ignored on Unix.
+    /// skipped. Linux: the process stays dumpable, so the daemon can read its
+    /// `/proc/<pid>/exe` and accept its approvals. Ignored elsewhere.
     pub gui: bool,
 }
 
@@ -127,10 +128,10 @@ mod tests {
         assert!(status.success(), "{status}");
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     #[test]
     fn harden_process_gui_and_deny_debugger_in_children() {
-        for flag in [CHILD_GUI, CHILD_DENY_DBG] {
+        for flag in if cfg!(windows) { &[CHILD_GUI, CHILD_DENY_DBG][..] } else { &[CHILD_GUI] } {
             let status = Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "mem::tests::hardened_child", "--nocapture"])
                 .env(CHILD, "1")
@@ -157,8 +158,9 @@ mod tests {
             assert_eq!(report.debugger, Outcome::Disabled);
             #[cfg(target_os = "linux")]
             {
-                assert_eq!(report.dumpable, Outcome::Applied);
-                assert_eq!(unix::tests_get_dumpable(), 0);
+                let hidden = if gui { Outcome::Disabled } else { Outcome::Applied };
+                assert_eq!(report.dumpable, hidden);
+                assert_eq!(unix::tests_get_dumpable(), libc::c_int::from(gui));
             }
             #[cfg(not(target_os = "linux"))]
             assert_eq!(report.dumpable, Outcome::Unsupported);

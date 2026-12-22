@@ -33,7 +33,13 @@ fn outcome_of(status: libc::c_int) -> Outcome {
 pub fn harden_process(options: HardeningOptions) -> HardeningReport {
     HardeningReport {
         core_dumps: no_core_dumps(),
-        dumpable: not_dumpable(),
+        // The Linux daemon knows the app only by `/proc/<pid>/exe`, which an undumpable process hides
+        // even from it, and then refuses every approval the app sends. Yama still blocks attaching.
+        dumpable: if options.gui && cfg!(target_os = "linux") {
+            Outcome::Disabled
+        } else {
+            not_dumpable()
+        },
         debugger: if options.deny_debugger {
             deny_debugger()
         } else {
